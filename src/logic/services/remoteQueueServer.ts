@@ -9,6 +9,10 @@ import type {
   AdminCommandPayload,
   RemoteDareModalState,
   ActiveRule,
+  UpcomingBlankSongPreview,
+  HostSettingsSnapshot,
+  DareCategoryId,
+  DareEntry,
 } from '../types/logicTypes.ts';
 
 export interface RemoteSessionState {
@@ -21,6 +25,16 @@ export interface RemoteSessionState {
   isPlaying: boolean;
   currentSongTitle: string;
   isAutoPassMicEnabled: boolean;
+  isSpinBalanceEnabled?: boolean;
+  playerSpinWeights?: Record<string, number>;
+  upcomingBlanksPreview?: UpcomingBlankSongPreview[];
+  hostSettings?: HostSettingsSnapshot;
+  disabledSongs?: string[];
+  enabledSongs?: string[];
+  allSongsDisabled?: boolean;
+  disabledDares?: string[];
+  repeatableDares?: string[];
+  customDares?: Partial<Record<DareCategoryId, DareEntry[]>>;
   playerScores: Record<string, ScoreType[]>;
   playerDrinks: Record<string, number>;
   immunePlayers: string[];
@@ -121,6 +135,9 @@ export function createRemoteQueueHandler(opts: { songsDir: string; dataDir?: str
     isPlaying: false,
     currentSongTitle: '',
     isAutoPassMicEnabled: false,
+    isSpinBalanceEnabled: true,
+    playerSpinWeights: {},
+    upcomingBlanksPreview: [],
     playerScores: {},
     playerDrinks: {},
     immunePlayers: [],
@@ -279,6 +296,16 @@ export function createRemoteQueueHandler(opts: { songsDir: string; dataDir?: str
         if (body.isPlaying !== undefined) remoteSessionState.isPlaying = Boolean(body.isPlaying);
         if (body.currentSongTitle !== undefined) remoteSessionState.currentSongTitle = String(body.currentSongTitle || '');
         if (body.isAutoPassMicEnabled !== undefined) remoteSessionState.isAutoPassMicEnabled = Boolean(body.isAutoPassMicEnabled);
+        if (body.isSpinBalanceEnabled !== undefined) remoteSessionState.isSpinBalanceEnabled = Boolean(body.isSpinBalanceEnabled);
+        if (body.playerSpinWeights !== undefined && typeof body.playerSpinWeights === 'object') remoteSessionState.playerSpinWeights = body.playerSpinWeights;
+        if (Array.isArray(body.upcomingBlanksPreview)) remoteSessionState.upcomingBlanksPreview = body.upcomingBlanksPreview;
+        if (body.hostSettings !== undefined && typeof body.hostSettings === 'object') remoteSessionState.hostSettings = body.hostSettings;
+        if (Array.isArray(body.disabledSongs)) remoteSessionState.disabledSongs = body.disabledSongs;
+        if (Array.isArray(body.enabledSongs)) remoteSessionState.enabledSongs = body.enabledSongs;
+        if (body.allSongsDisabled !== undefined) remoteSessionState.allSongsDisabled = Boolean(body.allSongsDisabled);
+        if (Array.isArray(body.disabledDares)) remoteSessionState.disabledDares = body.disabledDares;
+        if (Array.isArray(body.repeatableDares)) remoteSessionState.repeatableDares = body.repeatableDares;
+        if (body.customDares !== undefined && typeof body.customDares === 'object') remoteSessionState.customDares = body.customDares;
         if (body.playerScores !== undefined) remoteSessionState.playerScores = body.playerScores;
         if (body.playerDrinks !== undefined) remoteSessionState.playerDrinks = body.playerDrinks;
         if (Array.isArray(body.immunePlayers)) remoteSessionState.immunePlayers = body.immunePlayers;

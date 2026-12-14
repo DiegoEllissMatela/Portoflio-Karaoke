@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   User,
   Search,
@@ -22,8 +22,15 @@ import {
   RefreshCw,
   Trophy,
   ScrollText,
+  SlidersHorizontal,
+  Settings,
+  Monitor,
+  Users,
+  WifiOff,
+  Edit3,
 } from 'lucide-react';
-import type { Song, AdminCommandType, AdminCommandPayload } from '../../../logic/types/logicTypes';
+import type { Song, AdminCommandType, AdminCommandPayload, DareCategoryId, DareEntry, InputMode } from '../../../logic/types/logicTypes';
+import { dares as defaultDaresCatalog } from '../../../logic/constants/dares';
 import {
   getDeviceId,
   fetchRemoteInfo,
@@ -40,7 +47,16 @@ import styles from './MobileRemote.module.scss';
 export const MobileRemote: React.FC = () => {
   const [deviceId] = useState<string>(() => getDeviceId());
   const [remoteState, setRemoteState] = useState<RemoteSessionState | null>(null);
-  const [activeTab, setActiveTab] = useState<'search' | 'queue' | 'party' | 'admin'>('search');
+  const [activeTab, setActiveTab] = useState<'search' | 'queue' | 'party' | 'admin' | 'settings'>('search');
+  const [settingsSubTab, setSettingsSubTab] = useState<'players' | 'monitor' | 'game' | 'songs' | 'dares'>('players');
+  const [newPlayerNameInput, setNewPlayerNameInput] = useState('');
+  const [editingPlayerName, setEditingPlayerName] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [adminSongQuery, setAdminSongQuery] = useState('');
+  const [adminSongResults, setAdminSongResults] = useState<Song[]>([]);
+  const [selectedDareCategory, setSelectedDareCategory] = useState<DareCategoryId>('challenge');
+  const [newCustomDareText, setNewCustomDareText] = useState('');
+  const [newCustomDareDrinks, setNewCustomDareDrinks] = useState<number>(1);
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [searchResults, setSearchResults] = useState<Song[]>([]);
@@ -59,6 +75,12 @@ export const MobileRemote: React.FC = () => {
   const [remoteCountPickerValue, setRemoteCountPickerValue] = useState<number>(1);
   const [newAdminRuleText, setNewAdminRuleText] = useState<string>('');
   const [newAdminRulePenalty, setNewAdminRulePenalty] = useState<number>(1);
+  const [isBalancerOpen, setIsBalancerOpen] = useState(false);
+  const [secretModalTab, setSecretModalTab] = useState<'balancer' | 'blanks'>('balancer');
+  const [draftSpinWeights, setDraftSpinWeights] = useState<Record<string, number>>({});
+  const [balancerSavedNotice, setBalancerSavedNotice] = useState(false);
+  const secretTapCountRef = useRef(0);
+  const secretTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Poll remote info from server every 800ms for fast remote reactivity
   useEffect(() => {
@@ -95,6 +117,30 @@ export const MobileRemote: React.FC = () => {
   const adminPlayerName = remoteState?.players?.[0] || '';
   const isAdmin = Boolean(myClaimedName && adminPlayerName && myClaimedName === adminPlayerName);
 
+  const handleSecretBrandTap = () => {
+    if (!isAdmin) return;
+    secretTapCountRef.current += 1;
+    if (secretTapTimerRef.current) {
+      clearTimeout(secretTapTimerRef.current);
+    }
+    if (secretTapCountRef.current >= 5) {
+      secretTapCountRef.current = 0;
+      const players = remoteState?.players || [];
+      const saved = remoteState?.playerSpinWeights || {};
+      const initial: Record<string, number> = {};
+      for (const p of players) {
+        initial[p] = typeof saved[p] === 'number' ? saved[p] : 50;
+      }
+      setDraftSpinWeights(initial);
+      setBalancerSavedNotice(false);
+      setIsBalancerOpen(true);
+      return;
+    }
+    secretTapTimerRef.current = setTimeout(() => {
+      secretTapCountRef.current = 0;
+    }, 2000);
+  };
+
   // Debounce search query by 200ms
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -127,6 +173,23 @@ export const MobileRemote: React.FC = () => {
       isCurrent = false;
     };
   }, [debouncedQuery, myClaimedName]);
+
+  // Admin Settings song list search
+  useEffect(() => {
+    if (!isAdmin || activeTab !== 'settings' || settingsSubTab !== 'songs') return;
+    let isCurrent = true;
+    const timer = setTimeout(() => {
+      searchRemoteSongs(adminSongQuery, 40)
+        .then((songs) => {
+          if (isCurrent) setAdminSongResults(songs);
+        })
+        .catch(() => {});
+    }, 180);
+    return () => {
+      isCurrent = false;
+      clearTimeout(timer);
+    };
+  }, [adminSongQuery, isAdmin, activeTab, settingsSubTab]);
 
   // Claim a player name
   const handleClaim = async (playerName: string) => {
@@ -771,7 +834,11 @@ export const MobileRemote: React.FC = () => {
     <div className={styles.mobileContainer}>
       {/* Top Sticky Bar */}
       <header className={styles.topBar}>
-        <div className={styles.brandTitle}>
+        <div
+          className={styles.brandTitle}
+          onClick={handleSecretBrandTap}
+          style={{ userSelect: 'none', WebkitUserSelect: 'none' }}
+        >
           <span>DNM Karaoke</span> Remote
         </div>
         {myClaimedName && (
@@ -1213,15 +1280,25 @@ export const MobileRemote: React.FC = () => {
             )}
 
             {isAdmin && (
-              <button
-                type="button"
-                className={`${styles.navBtn} ${activeTab === 'admin' ? styles.activeTab : ''} ${styles.adminTabBtn}`}
-                onClick={() => setActiveTab('admin')}
-              >
-                <Crown size={15} />
-                Host Controls
-                {remoteState.dareModalState?.isOpen && <span className={styles.activeDot} />}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className={`${styles.navBtn} ${activeTab === 'admin' ? styles.activeTab : ''} ${styles.adminTabBtn}`}
+                  onClick={() => setActiveTab('admin')}
+                >
+                  <Crown size={15} />
+                  Host Controls
+                  {remoteState.dareModalState?.isOpen && <span className={styles.activeDot} />}
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.navBtn} ${activeTab === 'settings' ? styles.activeTab : ''} ${styles.adminTabBtn}`}
+                  onClick={() => setActiveTab('settings')}
+                >
+                  <Settings size={15} />
+                  Settings
+                </button>
+              </>
             )}
           </nav>
 
@@ -2119,9 +2196,916 @@ export const MobileRemote: React.FC = () => {
                 )}
               </div>
             )}
+
+            {/* Tab 5: Admin Full Settings */}
+            {activeTab === 'settings' && isAdmin && (() => {
+              const hs = remoteState.hostSettings || {
+                mainContentMaxWidth: 1400,
+                mainContentMaxHeight: 800,
+                inputMode: 'MANUAL' as InputMode,
+                isAutoResumeEnabled: true,
+                isCountdownEnabled: true,
+                showBlankWordIndicators: false,
+                isBlankRangeMovable: true,
+                dareBlanksPerSong: 3,
+                dareMinWordLength: 3,
+                dareMaxWordLength: 10,
+                dareBlankStartPct: 15,
+                dareBlankEndPct: 85,
+              };
+              const disabledSongsSet = new Set(remoteState.disabledSongs || []);
+              const enabledSongsSet = new Set(remoteState.enabledSongs || []);
+              const isSongWhitelist = Boolean(remoteState.allSongsDisabled || enabledSongsSet.size > 0);
+              const disabledDaresSet = new Set(remoteState.disabledDares || []);
+              const repeatableDaresSet = new Set(remoteState.repeatableDares || []);
+
+              const dareCategories: { id: DareCategoryId; label: string }[] = [
+                { id: 'challenge', label: 'Challenge' },
+                { id: 'threeWords', label: '3 Words' },
+                { id: 'twoWords', label: '2 Words' },
+                { id: 'oneWord', label: '1 Word' },
+                { id: 'zeroWords', label: '0 Words' },
+              ];
+
+              const defaultCatDares = defaultDaresCatalog[selectedDareCategory] || [];
+              const customCatDares = remoteState.customDares?.[selectedDareCategory] || [];
+              const getDareText = (d: DareEntry) => (typeof d === 'string' ? d : d.text);
+
+              return (
+                <div className={styles.settingsTab}>
+                  {/* Sub-tab navigation pills */}
+                  <div className={styles.settingsSubNav}>
+                    <button
+                      type="button"
+                      className={`${styles.settingsSubBtn} ${settingsSubTab === 'players' ? styles.settingsSubActive : ''}`}
+                      onClick={() => setSettingsSubTab('players')}
+                    >
+                      <Users size={13} /> Players
+                    </button>
+                    <button
+                      type="button"
+                      className={`${styles.settingsSubBtn} ${settingsSubTab === 'monitor' ? styles.settingsSubActive : ''}`}
+                      onClick={() => setSettingsSubTab('monitor')}
+                    >
+                      <Monitor size={13} /> Monitor
+                    </button>
+                    <button
+                      type="button"
+                      className={`${styles.settingsSubBtn} ${settingsSubTab === 'game' ? styles.settingsSubActive : ''}`}
+                      onClick={() => setSettingsSubTab('game')}
+                    >
+                      <SlidersHorizontal size={13} /> Game
+                    </button>
+                    <button
+                      type="button"
+                      className={`${styles.settingsSubBtn} ${settingsSubTab === 'songs' ? styles.settingsSubActive : ''}`}
+                      onClick={() => setSettingsSubTab('songs')}
+                    >
+                      <Music size={13} /> Songs
+                    </button>
+                    <button
+                      type="button"
+                      className={`${styles.settingsSubBtn} ${settingsSubTab === 'dares' ? styles.settingsSubActive : ''}`}
+                      onClick={() => setSettingsSubTab('dares')}
+                    >
+                      <Flame size={13} /> Dares
+                    </button>
+                  </div>
+
+                  {/* 1. PLAYERS & CONNECTIONS */}
+                  {settingsSubTab === 'players' && (
+                    <div className={styles.settingsCard}>
+                      <h4 className={styles.settingsCardTitle}>Players &amp; Phone Connections</h4>
+
+                      <div className={styles.settingsInputRow}>
+                        <input
+                          type="text"
+                          value={newPlayerNameInput}
+                          onChange={(e) => setNewPlayerNameInput(e.target.value)}
+                          placeholder="Add new player name..."
+                          className={styles.settingsTextInput}
+                        />
+                        <button
+                          type="button"
+                          className={styles.settingsPrimaryBtn}
+                          disabled={!newPlayerNameInput.trim()}
+                          onClick={() => {
+                            const name = newPlayerNameInput.trim();
+                            if (!name) return;
+                            handleSendAdminCmd('ADD_PLAYER', { playerName: name });
+                            setNewPlayerNameInput('');
+                          }}
+                        >
+                          <Plus size={14} /> Add
+                        </button>
+                      </div>
+
+                      <div className={styles.settingsList}>
+                        {(remoteState.players || []).map((p, idx) => {
+                          const isClaimed = Boolean(remoteState.claimedPlayers?.[p]);
+                          const isEditing = editingPlayerName === p;
+
+                          return (
+                            <div key={p} className={styles.settingsPlayerRow}>
+                              {isEditing ? (
+                                <div className={styles.settingsRenameRow}>
+                                  <input
+                                    type="text"
+                                    value={renameDraft}
+                                    onChange={(e) => setRenameDraft(e.target.value)}
+                                    className={styles.settingsTextInput}
+                                    autoFocus
+                                  />
+                                  <button
+                                    type="button"
+                                    className={styles.settingsPrimaryBtn}
+                                    onClick={() => {
+                                      if (renameDraft.trim() && renameDraft.trim() !== p) {
+                                        handleSendAdminCmd('RENAME_PLAYER', {
+                                          targetPlayer: p,
+                                          newName: renameDraft.trim(),
+                                        });
+                                      }
+                                      setEditingPlayerName(null);
+                                    }}
+                                  >
+                                    <Check size={14} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={styles.settingsIconBtn}
+                                    onClick={() => setEditingPlayerName(null)}
+                                  >
+                                    <X size={14} />
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <div className={styles.settingsPlayerInfo}>
+                                    <strong>
+                                      {p} {idx === 0 && <span className={styles.adminBadgeSmall}>ADMIN</span>}
+                                    </strong>
+                                    <span className={isClaimed ? styles.connectedBadge : styles.disconnectedBadge}>
+                                      {isClaimed ? '📱 Phone Connected' : 'Not claimed'}
+                                    </span>
+                                  </div>
+                                  <div className={styles.settingsRowActions}>
+                                    <button
+                                      type="button"
+                                      className={styles.settingsIconBtn}
+                                      title="Rename player"
+                                      onClick={() => {
+                                        setEditingPlayerName(p);
+                                        setRenameDraft(p);
+                                      }}
+                                    >
+                                      <Edit3 size={14} />
+                                    </button>
+                                    {isClaimed && idx !== 0 && (
+                                      <button
+                                        type="button"
+                                        className={styles.settingsWarnBtn}
+                                        title="Disconnect player's phone"
+                                        onClick={() => handleSendAdminCmd('DISCONNECT_PLAYER', { targetPlayer: p })}
+                                      >
+                                        <WifiOff size={14} />
+                                      </button>
+                                    )}
+                                    {(remoteState.players || []).length > 1 && idx !== 0 && (
+                                      <button
+                                        type="button"
+                                        className={styles.settingsDangerBtn}
+                                        title="Remove player"
+                                        onClick={() => handleSendAdminCmd('REMOVE_PLAYER', { targetPlayer: p })}
+                                      >
+                                        <Trash2 size={14} />
+                                      </button>
+                                    )}
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className={styles.settingsToggleRow}>
+                        <div>
+                          <strong>QR Song Queue</strong>
+                          <span>Allow players to queue songs from their phones</span>
+                        </div>
+                        <button
+                          type="button"
+                          className={`${styles.protectionSwitch} ${remoteState.qrQueueEnabled ? styles.switchOn : ''}`}
+                          onClick={() =>
+                            handleSendAdminCmd('UPDATE_HOST_SETTINGS', {
+                              hostSettings: { qrQueueEnabled: !remoteState.qrQueueEnabled },
+                            })
+                          }
+                        >
+                          <span className={styles.protectionKnob} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 2. MONITOR & DISPLAY */}
+                  {settingsSubTab === 'monitor' && (
+                    <div className={styles.settingsCard}>
+                      <h4 className={styles.settingsCardTitle}>Monitor Width &amp; Height</h4>
+
+                      <div className={styles.settingsSliderBlock}>
+                        <div className={styles.settingsSliderHeader}>
+                          <span>Max Width</span>
+                          <strong>{hs.mainContentMaxWidth}px</strong>
+                        </div>
+                        <input
+                          type="range"
+                          min={1000}
+                          max={2400}
+                          step={50}
+                          value={hs.mainContentMaxWidth}
+                          onChange={(e) =>
+                            handleSendAdminCmd('UPDATE_HOST_SETTINGS', {
+                              hostSettings: { mainContentMaxWidth: Number(e.target.value) },
+                            })
+                          }
+                          className={styles.balancerSlider}
+                        />
+                        <div className={styles.settingsPresetRow}>
+                          {[1200, 1400, 1800, 2400].map((w) => (
+                            <button
+                              key={w}
+                              type="button"
+                              className={`${styles.settingsPresetBtn} ${hs.mainContentMaxWidth === w ? styles.settingsPresetActive : ''}`}
+                              onClick={() =>
+                                handleSendAdminCmd('UPDATE_HOST_SETTINGS', {
+                                  hostSettings: { mainContentMaxWidth: w },
+                                })
+                              }
+                            >
+                              {w}px
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className={styles.settingsSliderBlock}>
+                        <div className={styles.settingsSliderHeader}>
+                          <span>Max Height</span>
+                          <strong>{hs.mainContentMaxHeight === 0 ? 'Auto' : `${hs.mainContentMaxHeight}px`}</strong>
+                        </div>
+                        <input
+                          type="range"
+                          min={650}
+                          max={1200}
+                          step={50}
+                          value={hs.mainContentMaxHeight === 0 ? 650 : hs.mainContentMaxHeight}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            handleSendAdminCmd('UPDATE_HOST_SETTINGS', {
+                              hostSettings: { mainContentMaxHeight: val <= 650 ? 0 : val },
+                            });
+                          }}
+                          className={styles.balancerSlider}
+                        />
+                        <div className={styles.settingsPresetRow}>
+                          {[
+                            { label: '700px', val: 700 },
+                            { label: '800px', val: 800 },
+                            { label: '1000px', val: 1000 },
+                            { label: 'Auto', val: 0 },
+                          ].map((p) => (
+                            <button
+                              key={p.label}
+                              type="button"
+                              className={`${styles.settingsPresetBtn} ${hs.mainContentMaxHeight === p.val ? styles.settingsPresetActive : ''}`}
+                              onClick={() =>
+                                handleSendAdminCmd('UPDATE_HOST_SETTINGS', {
+                                  hostSettings: { mainContentMaxHeight: p.val },
+                                })
+                              }
+                            >
+                              {p.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 3. GAME & DARE DIFFICULTY */}
+                  {settingsSubTab === 'game' && (
+                    <div className={styles.settingsCard}>
+                      <h4 className={styles.settingsCardTitle}>Game &amp; Blank Difficulty</h4>
+
+                      <div className={styles.settingsSliderBlock}>
+                        <div className={styles.settingsSliderHeader}>
+                          <span>Scoring Input Mode</span>
+                          <strong>{hs.inputMode}</strong>
+                        </div>
+                        <div className={styles.settingsPresetRow}>
+                          {(['MANUAL', 'TYPE', 'MIC'] as InputMode[]).map((mode) => (
+                            <button
+                              key={mode}
+                              type="button"
+                              className={`${styles.settingsPresetBtn} ${hs.inputMode === mode ? styles.settingsPresetActive : ''}`}
+                              onClick={() =>
+                                handleSendAdminCmd('UPDATE_HOST_SETTINGS', {
+                                  hostSettings: { inputMode: mode },
+                                })
+                              }
+                            >
+                              {mode}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {[
+                        { key: 'isAutoResumeEnabled' as const, label: 'Auto-Resume Next Song', desc: 'Proceed automatically after dare timer' },
+                        { key: 'isCountdownEnabled' as const, label: 'Show 3-2-1 Countdown', desc: 'Intro & instrumental break countdown' },
+                        { key: 'isBlankRangeMovable' as const, label: 'Movable Blank Range Slider', desc: 'Allow dragging blank window on host' },
+                        { key: 'showBlankWordIndicators' as const, label: 'Show Blank Word Indicators', desc: 'Dots on progress bar for blanks' },
+                      ].map((item) => (
+                        <div key={item.key} className={styles.settingsToggleRow}>
+                          <div>
+                            <strong>{item.label}</strong>
+                            <span>{item.desc}</span>
+                          </div>
+                          <button
+                            type="button"
+                            className={`${styles.protectionSwitch} ${hs[item.key] ? styles.switchOn : ''}`}
+                            onClick={() =>
+                              handleSendAdminCmd('UPDATE_HOST_SETTINGS', {
+                                hostSettings: { [item.key]: !hs[item.key] },
+                              })
+                            }
+                          >
+                            <span className={styles.protectionKnob} />
+                          </button>
+                        </div>
+                      ))}
+
+                      {isDareOrDrinkMode && (
+                        <>
+                          <div className={styles.settingsSliderBlock}>
+                            <div className={styles.settingsSliderHeader}>
+                              <span>Blanks Per Song</span>
+                              <strong>{hs.dareBlanksPerSong}</strong>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={10}
+                              value={hs.dareBlanksPerSong}
+                              onChange={(e) =>
+                                handleSendAdminCmd('UPDATE_HOST_SETTINGS', {
+                                  hostSettings: { dareBlanksPerSong: Number(e.target.value) },
+                                })
+                              }
+                              className={styles.balancerSlider}
+                            />
+                          </div>
+
+                          <div className={styles.settingsSliderBlock}>
+                            <div className={styles.settingsSliderHeader}>
+                              <span>Min / Max Word Length</span>
+                              <strong>
+                                {hs.dareMinWordLength} – {hs.dareMaxWordLength} chars
+                              </strong>
+                            </div>
+                            <div className={styles.settingsDualInputs}>
+                              <input
+                                type="range"
+                                min={1}
+                                max={hs.dareMaxWordLength}
+                                value={hs.dareMinWordLength}
+                                onChange={(e) =>
+                                  handleSendAdminCmd('UPDATE_HOST_SETTINGS', {
+                                    hostSettings: { dareMinWordLength: Number(e.target.value) },
+                                  })
+                                }
+                                className={styles.balancerSlider}
+                              />
+                              <input
+                                type="range"
+                                min={hs.dareMinWordLength}
+                                max={20}
+                                value={hs.dareMaxWordLength}
+                                onChange={(e) =>
+                                  handleSendAdminCmd('UPDATE_HOST_SETTINGS', {
+                                    hostSettings: { dareMaxWordLength: Number(e.target.value) },
+                                  })
+                                }
+                                className={styles.balancerSlider}
+                              />
+                            </div>
+                          </div>
+
+                          <div className={styles.settingsSliderBlock}>
+                            <div className={styles.settingsSliderHeader}>
+                              <span>Blank Window (%)</span>
+                              <strong>
+                                {hs.dareBlankStartPct}% – {hs.dareBlankEndPct}%
+                              </strong>
+                            </div>
+                            <div className={styles.settingsDualInputs}>
+                              <input
+                                type="range"
+                                min={0}
+                                max={Math.max(0, hs.dareBlankEndPct - 5)}
+                                value={hs.dareBlankStartPct}
+                                onChange={(e) =>
+                                  handleSendAdminCmd('UPDATE_HOST_SETTINGS', {
+                                    hostSettings: { dareBlankStartPct: Number(e.target.value) },
+                                  })
+                                }
+                                className={styles.balancerSlider}
+                              />
+                              <input
+                                type="range"
+                                min={Math.min(100, hs.dareBlankStartPct + 5)}
+                                max={100}
+                                value={hs.dareBlankEndPct}
+                                onChange={(e) =>
+                                  handleSendAdminCmd('UPDATE_HOST_SETTINGS', {
+                                    hostSettings: { dareBlankEndPct: Number(e.target.value) },
+                                  })
+                                }
+                                className={styles.balancerSlider}
+                              />
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 4. SONGS MANAGEMENT */}
+                  {settingsSubTab === 'songs' && (
+                    <div className={styles.settingsCard}>
+                      <h4 className={styles.settingsCardTitle}>Song Catalog &amp; Playlist</h4>
+
+                      <div className={styles.settingsActionGrid}>
+                        <button
+                          type="button"
+                          className={styles.settingsActionBtn}
+                          onClick={() => handleSendAdminCmd('REFRESH_LYRICS')}
+                        >
+                          <RefreshCw size={14} /> Refresh Lyrics
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.settingsActionBtn}
+                          onClick={() => handleSendAdminCmd('SHUFFLE_PLAYLIST')}
+                        >
+                          <RotateCcw size={14} /> Shuffle Playlist
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.settingsActionBtn}
+                          onClick={() => handleSendAdminCmd('RESET_SONGS_DEFAULT')}
+                        >
+                          Default Mode Songs
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.settingsActionBtn}
+                          onClick={() =>
+                            handleSendAdminCmd('TOGGLE_ALL_SONGS', {
+                              enabled: Boolean(remoteState.allSongsDisabled),
+                            })
+                          }
+                        >
+                          {remoteState.allSongsDisabled ? 'Enable All Songs' : 'Disable All Songs'}
+                        </button>
+                      </div>
+
+                      <input
+                        type="text"
+                        value={adminSongQuery}
+                        onChange={(e) => setAdminSongQuery(e.target.value)}
+                        placeholder="Search songs to enable/disable..."
+                        className={styles.settingsTextInput}
+                      />
+
+                      <div className={styles.settingsScrollList}>
+                        {adminSongResults.map((song) => {
+                          const isDisabled = isSongWhitelist
+                            ? !enabledSongsSet.has(song.id) || disabledSongsSet.has(song.id)
+                            : disabledSongsSet.has(song.id);
+                          return (
+                            <div key={song.id} className={styles.settingsItemRow}>
+                              <div className={styles.settingsItemMeta}>
+                                <strong>{song.title}</strong>
+                                <span>{song.artist}</span>
+                              </div>
+                              <button
+                                type="button"
+                                className={`${styles.settingsTogglePill} ${!isDisabled ? styles.pillOn : styles.pillOff}`}
+                                onClick={() => handleSendAdminCmd('TOGGLE_SONG', { songId: song.id })}
+                              >
+                                {!isDisabled ? 'Active' : 'Off'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 5. DARES MANAGEMENT */}
+                  {settingsSubTab === 'dares' && (
+                    <div className={styles.settingsCard}>
+                      <h4 className={styles.settingsCardTitle}>Dares &amp; Challenges</h4>
+
+                      <div className={styles.settingsPresetRow}>
+                        {dareCategories.map((cat) => (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            className={`${styles.settingsPresetBtn} ${selectedDareCategory === cat.id ? styles.settingsPresetActive : ''}`}
+                            onClick={() => setSelectedDareCategory(cat.id)}
+                          >
+                            {cat.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className={styles.settingsInputRow}>
+                        <input
+                          type="text"
+                          value={newCustomDareText}
+                          onChange={(e) => setNewCustomDareText(e.target.value)}
+                          placeholder="Add custom dare..."
+                          className={styles.settingsTextInput}
+                        />
+                        <select
+                          value={newCustomDareDrinks}
+                          onChange={(e) => setNewCustomDareDrinks(Number(e.target.value))}
+                          className={styles.settingsSelect}
+                        >
+                          <option value={1}>1🍺</option>
+                          <option value={2}>2🍺</option>
+                          <option value={3}>3🍺</option>
+                        </select>
+                        <button
+                          type="button"
+                          className={styles.settingsPrimaryBtn}
+                          disabled={!newCustomDareText.trim()}
+                          onClick={() => {
+                            const text = newCustomDareText.trim();
+                            if (!text) return;
+                            handleSendAdminCmd('ADD_CUSTOM_DARE', {
+                              dareCategory: selectedDareCategory,
+                              dareItem: {
+                                id: `custom-${Date.now()}`,
+                                text,
+                                interactiveType: 'PASS_OR_DRINK',
+                                drinkCount: newCustomDareDrinks,
+                                isCustom: true,
+                              },
+                            });
+                            setNewCustomDareText('');
+                          }}
+                        >
+                          <Plus size={14} /> Add
+                        </button>
+                      </div>
+
+                      <div className={styles.settingsScrollList}>
+                        {customCatDares.map((d, idx) => {
+                          const text = getDareText(d);
+                          const isDisabled = disabledDaresSet.has(text);
+                          const isRepeatable = repeatableDaresSet.has(text);
+                          return (
+                            <div key={`custom-${idx}-${text}`} className={styles.settingsItemRow}>
+                              <div className={styles.settingsItemMeta}>
+                                <strong>{text}</strong>
+                                <span className={styles.customTag}>Custom</span>
+                              </div>
+                              <div className={styles.settingsRowActions}>
+                                <button
+                                  type="button"
+                                  className={`${styles.settingsTogglePill} ${isRepeatable ? styles.pillRepeat : ''}`}
+                                  onClick={() => handleSendAdminCmd('TOGGLE_REPEATABLE_DARE', { dareText: text })}
+                                  title="Toggle repeatable"
+                                >
+                                  ↻
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`${styles.settingsTogglePill} ${!isDisabled ? styles.pillOn : styles.pillOff}`}
+                                  onClick={() => handleSendAdminCmd('TOGGLE_DARE', { dareText: text })}
+                                >
+                                  {!isDisabled ? 'On' : 'Off'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className={styles.settingsDangerBtn}
+                                  onClick={() =>
+                                    handleSendAdminCmd('REMOVE_CUSTOM_DARE', {
+                                      dareCategory: selectedDareCategory,
+                                      dareText: text,
+                                    })
+                                  }
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {defaultCatDares.map((d, idx) => {
+                          const text = getDareText(d);
+                          const isDisabled = disabledDaresSet.has(text);
+                          const isRepeatable = repeatableDaresSet.has(text);
+                          return (
+                            <div key={`def-${idx}-${text}`} className={styles.settingsItemRow}>
+                              <div className={styles.settingsItemMeta}>
+                                <strong>{text}</strong>
+                              </div>
+                              <div className={styles.settingsRowActions}>
+                                <button
+                                  type="button"
+                                  className={`${styles.settingsTogglePill} ${isRepeatable ? styles.pillRepeat : ''}`}
+                                  onClick={() => handleSendAdminCmd('TOGGLE_REPEATABLE_DARE', { dareText: text })}
+                                  title="Toggle repeatable"
+                                >
+                                  ↻
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`${styles.settingsTogglePill} ${!isDisabled ? styles.pillOn : styles.pillOff}`}
+                                  onClick={() => handleSendAdminCmd('TOGGLE_DARE', { dareText: text })}
+                                >
+                                  {!isDisabled ? 'On' : 'Off'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </main>
         </>
       )}
+
+      {/* Secret 5-Tap Admin Probability Balancer Modal */}
+      {isAdmin && isBalancerOpen && remoteState && (() => {
+        const players = remoteState.players || [];
+        const segmentColors = ['#38bdf8', '#a855f7', '#34d399', '#fbbf24', '#f472b6', '#fb7185', '#60a5fa', '#2dd4bf'];
+        const rawWeights = players.map((p) => Math.max(0, draftSpinWeights[p] ?? 50));
+        const totalWeight = rawWeights.reduce((sum, w) => sum + w, 0);
+        const getPct = (w: number) => {
+          if (players.length === 0) return 0;
+          if (totalWeight <= 0) return Math.round(100 / players.length);
+          return Math.round((w / totalWeight) * 100);
+        };
+
+        return (
+          <div
+            className={styles.balancerOverlay}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setIsBalancerOpen(false);
+            }}
+          >
+            <div className={styles.balancerModal}>
+              <div className={styles.balancerHeader}>
+                <div className={styles.balancerTitleGroup}>
+                  <SlidersHorizontal size={17} className={styles.balancerIcon} />
+                  <div>
+                    <h3>{secretModalTab === 'balancer' ? 'Probability Balancer' : 'Next 3 Songs — Blanked Words'}</h3>
+                    <span>
+                      {secretModalTab === 'balancer'
+                        ? 'Control pick % across spin rotations'
+                        : 'Words that will be hidden on upcoming songs'}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className={styles.balancerCloseBtn}
+                  onClick={() => setIsBalancerOpen(false)}
+                  aria-label="Close Admin Secret Menu"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className={styles.secretTabs}>
+                <button
+                  type="button"
+                  className={`${styles.secretTabBtn} ${secretModalTab === 'balancer' ? styles.secretTabActive : ''}`}
+                  onClick={() => setSecretModalTab('balancer')}
+                >
+                  🎲 Spin Odds
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.secretTabBtn} ${secretModalTab === 'blanks' ? styles.secretTabActive : ''}`}
+                  onClick={() => setSecretModalTab('blanks')}
+                >
+                  🔤 Next 3 Words
+                </button>
+              </div>
+
+              {secretModalTab === 'balancer' ? (
+                <>
+
+              {/* Segmented Live Distribution Preview Bar */}
+              <div className={styles.distributionBarWrap}>
+                <div className={styles.distributionBar}>
+                  {players.map((p, idx) => {
+                    const w = Math.max(0, draftSpinWeights[p] ?? 50);
+                    const widthPct = totalWeight > 0 ? (w / totalWeight) * 100 : 100 / Math.max(1, players.length);
+                    if (widthPct <= 0) return null;
+                    return (
+                      <div
+                        key={p}
+                        className={styles.distributionSegment}
+                        style={{
+                          width: `${widthPct}%`,
+                          background: segmentColors[idx % segmentColors.length],
+                        }}
+                        title={`${p}: ${getPct(w)}%`}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Per-Player Probability Sliders */}
+              <div className={styles.balancerList}>
+                {players.map((player, idx) => {
+                  const weight = Math.max(0, draftSpinWeights[player] ?? 50);
+                  const pct = getPct(weight);
+                  const color = segmentColors[idx % segmentColors.length];
+                  const drinks = remoteState.playerDrinks?.[player] || 0;
+
+                  return (
+                    <div key={player} className={styles.balancerRow}>
+                      <div className={styles.balancerRowTop}>
+                        <div className={styles.balancerPlayerInfo}>
+                          <span className={styles.balancerDot} style={{ background: color }} />
+                          <span className={styles.balancerPlayerName}>{player}</span>
+                          <span className={styles.balancerDrinkMeta}>🍺 {drinks}</span>
+                        </div>
+                        <div className={styles.balancerRowRight}>
+                          <button
+                            type="button"
+                            className={`${styles.zeroQuickBtn} ${weight === 0 ? styles.zeroQuickActive : ''}`}
+                            onClick={() => {
+                              setDraftSpinWeights((prev) => ({
+                                ...prev,
+                                [player]: weight === 0 ? 50 : 0,
+                              }));
+                              setBalancerSavedNotice(false);
+                            }}
+                            title={weight === 0 ? 'Restore to normal' : 'Set to 0% (Avoid)'}
+                          >
+                            {weight === 0 ? '0% ✕' : '0%'}
+                          </button>
+                          <span
+                            className={`${styles.balancerPctBadge} ${pct === 0 ? styles.pctZero : ''}`}
+                            style={pct > 0 ? { color, borderColor: `${color}44` } : undefined}
+                          >
+                            {pct}%
+                          </span>
+                        </div>
+                      </div>
+
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        value={weight}
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          setDraftSpinWeights((prev) => ({ ...prev, [player]: val }));
+                          setBalancerSavedNotice(false);
+                        }}
+                        className={styles.balancerSlider}
+                        style={{ accentColor: color }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Auto-Avoid Top-2 Drinkers Toggle */}
+              <div className={styles.balancerProtectionRow}>
+                <div className={styles.protectionText}>
+                  <strong>Auto-Avoid Top-2 Shield</strong>
+                  <span>Avoid Elliss / Diego / Diegs when in top 2 drinks</span>
+                </div>
+                <button
+                  type="button"
+                  className={`${styles.protectionSwitch} ${
+                    (remoteState.isSpinBalanceEnabled ?? true) ? styles.switchOn : ''
+                  }`}
+                  onClick={() =>
+                    handleSendAdminCmd('TOGGLE_SPIN_BALANCE', {
+                      enabled: !(remoteState.isSpinBalanceEnabled ?? true),
+                    })
+                  }
+                  aria-label="Toggle Auto-Avoid Top-2 Shield"
+                >
+                  <span className={styles.protectionKnob} />
+                </button>
+              </div>
+
+              {/* Footer Buttons */}
+              <div className={styles.balancerFooter}>
+                <button
+                  type="button"
+                  className={styles.balancerResetBtn}
+                  onClick={() => {
+                    const equal: Record<string, number> = {};
+                    for (const p of players) equal[p] = 50;
+                    setDraftSpinWeights(equal);
+                    handleSendAdminCmd('SET_SPIN_WEIGHTS', { spinWeights: {} });
+                    setBalancerSavedNotice(true);
+                    setTimeout(() => setBalancerSavedNotice(false), 1800);
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  <span>Equal Reset</span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.balancerApplyBtn}
+                  onClick={() => {
+                    handleSendAdminCmd('SET_SPIN_WEIGHTS', { spinWeights: draftSpinWeights });
+                    setBalancerSavedNotice(true);
+                    setTimeout(() => setBalancerSavedNotice(false), 1800);
+                  }}
+                >
+                  <Check size={15} />
+                  <span>{balancerSavedNotice ? 'Applied!' : 'Apply Chances'}</span>
+                </button>
+              </div>
+                </>
+              ) : (
+                <div className={styles.upcomingBlanksList}>
+                  {remoteState.gameMode === 'NORMAL' ? (
+                    <div className={styles.upcomingBlanksEmpty}>
+                      Blanked words are only active in Dare / Drink modes.
+                    </div>
+                  ) : !remoteState.upcomingBlanksPreview || remoteState.upcomingBlanksPreview.length === 0 ? (
+                    <div className={styles.upcomingBlanksEmpty}>
+                      No upcoming songs in queue yet.
+                    </div>
+                  ) : (
+                    remoteState.upcomingBlanksPreview.slice(0, 3).map((item, idx) => {
+                      const curIdx = players.indexOf(remoteState.currentSinger);
+                      const baseIdx = curIdx >= 0 ? curIdx : 0;
+                      const upcomingSinger =
+                        players.length > 0 ? players[(baseIdx + idx + 1) % players.length] : null;
+                      return (
+                        <div key={`${item.songId}-${idx}`} className={styles.upcomingBlankCard}>
+                          <div className={styles.upcomingBlankHeader}>
+                            <span className={styles.upcomingBlankOrder}>#{idx + 1}</span>
+                            <div className={styles.upcomingBlankSongMeta}>
+                              <strong>{item.title}</strong>
+                              <span>{item.artist}</span>
+                            </div>
+                            {upcomingSinger && (
+                              <span className={styles.upcomingBlankSingerBadge} title={`Singer for #${idx + 1}`}>
+                                🎤 {upcomingSinger}
+                              </span>
+                            )}
+                          </div>
+                          <div className={styles.upcomingBlankWords}>
+                            {item.isMidiPending ? (
+                              <span className={styles.upcomingBlankMuted}>MIDI lyrics load when song starts</span>
+                            ) : item.blankedWords.length === 0 ? (
+                              <span className={styles.upcomingBlankMuted}>No blanked words selected</span>
+                            ) : (
+                              item.blankedWords.map((word, wIdx) => (
+                                <span key={`${word}-${wIdx}`} className={styles.upcomingBlankWordChip}>
+                                  {word}
+                                </span>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

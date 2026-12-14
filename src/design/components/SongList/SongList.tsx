@@ -4,7 +4,7 @@ import { User, SkipForward, Settings2, X, Plus, Undo2, QrCode, Wifi, Unlock, Ref
 import QRCode from 'qrcode';
 import type { KaraokeState, AudioControls, AppState, ScoreType, DareCategoryId, PlayerClaimMap, PlayerSongQueueMap, DareResolutionPlan, AdminCommandPayload, DareEntry, DareItem, DareInteractiveType } from '../../../logic/types/logicTypes';
 import { dares, DARE_INTERACTIVE_CATEGORIES } from '../../../logic/constants/dares';
-import { generateDrinkWheelPlan, type DrinkWheelPlan } from '../../../logic/utils/drinkWheelEngine';
+import { generateDrinkWheelPlan, isProtectedTopDrinker, type DrinkWheelPlan } from '../../../logic/utils/drinkWheelEngine';
 import { analyzeDare, buildDareWheelPlan, normalizeDareEntry } from '../../../logic/utils/dareEngine';
 import { DrinkWheel } from '../DrinkCarousel/DrinkWheel';
 import { fetchRemoteInfo, syncHostToRemote, releasePlayerName, mutatePlayerQueue } from '../../../logic/services/remoteQueueClient';
@@ -15,6 +15,7 @@ interface SongListProps {
   state: KaraokeState;
   controls: AudioControls;
   appState?: AppState;
+  setAppState?: React.Dispatch<React.SetStateAction<AppState>>;
   onNextPlayer?: () => void;
   onUpdatePlayers?: (players: string[]) => void;
   onAddScore?: (playerName: string, score: any) => void;
@@ -33,6 +34,8 @@ interface SongListProps {
   onToggleQrQueue?: (enabled: boolean) => void;
   onUpdateRemoteState?: (claimed: PlayerClaimMap, queues: PlayerSongQueueMap) => void;
   onToggleAutoPassMic?: (enabled: boolean) => void;
+  onToggleSpinBalance?: (enabled: boolean) => void;
+  onSetSpinWeights?: (weights: Record<string, number>) => void;
   onResetScores?: () => void;
   onRemoveSpecificScore?: (playerName: string, indexToRemove: number) => void;
   onAddDrinks?: (recipients: Record<string, number>) => void;
@@ -45,10 +48,10 @@ interface SongListProps {
 }
 
 export const SongList: React.FC<SongListProps> = ({ 
-  state, controls, appState, onNextPlayer, onUpdatePlayers, onAddScore, onUndoScore, onSetInputMode, onToggleSongStatus, onSetDisabledSongs, onResetSongsToDefault,
+  state, controls, appState, setAppState, onNextPlayer, onUpdatePlayers, onAddScore, onUndoScore, onSetInputMode, onToggleSongStatus, onSetDisabledSongs, onResetSongsToDefault,
   onToggleDare, onSetDisabledDares, onAddCustomDare, onRemoveCustomDare,
   onToggleRepeatableDare, onSetUsedDares, onSetLastDare,
-  onToggleQrQueue, onUpdateRemoteState, onToggleAutoPassMic,
+  onToggleQrQueue, onUpdateRemoteState, onToggleAutoPassMic, onToggleSpinBalance, onSetSpinWeights,
   onResetScores, onRemoveSpecificScore, onAddDrinks, onUndoDrinks, onAdjustDrinks,
   onGrantImmunity, onRevokeImmunity: _onRevokeImmunity, onAddActiveRule, onRemoveActiveRule
 }) => {
@@ -195,10 +198,6 @@ export const SongList: React.FC<SongListProps> = ({
   // Load QR code when QR tab is opened
   useEffect(() => {
     if (isModalOpen && activeTab === 'qr') {
-      if (!isLocalEnvironment()) {
-        setIsLoadingQr(false);
-        return;
-      }
       setIsLoadingQr(true);
       fetchRemoteInfo()
         .then((info) => {
@@ -269,6 +268,8 @@ export const SongList: React.FC<SongListProps> = ({
     }
 
     // Just Drink: spin the drink wheel instead of drawing a text dare
+    const spinBalanceEnabled = appState?.isSpinBalanceEnabled ?? true;
+    const playerSpinWeights = appState?.playerSpinWeights || {};
     if (isJustDrink) {
       drinkAppliedRef.current = false;
       setDrinkPlan(
@@ -277,7 +278,9 @@ export const SongList: React.FC<SongListProps> = ({
           currentSinger,
           players,
           appState?.playerDrinks || {},
-          Object.keys(appState?.lastDrinkAward || {})
+          Object.keys(appState?.lastDrinkAward || {}),
+          spinBalanceEnabled,
+          playerSpinWeights
         )
       );
       return;
@@ -320,7 +323,25 @@ export const SongList: React.FC<SongListProps> = ({
     }
 
     if (pool.length > 0) {
-      const randomDareItem = pool[Math.floor(Math.random() * pool.length)];
+      let randomDareItem = pool[Math.floor(Math.random() * pool.length)];
+      if (isProtectedTopDrinker(currentSinger, players, appState?.playerDrinks || {}, spinBalanceEnabled)) {
+        const dareWeights = pool.map(d => {
+          const autoTarget = d.config?.autoTarget;
+          if (d.interactiveType === 'AUTO_DRINK' && (!autoTarget || autoTarget === 'SINGER' || autoTarget === 'EVERYONE')) {
+            return 0.15;
+          }
+          return 1;
+        });
+        const totalWeight = dareWeights.reduce((sum, w) => sum + w, 0);
+        let r = Math.random() * totalWeight;
+        for (let i = 0; i < pool.length; i++) {
+          r -= dareWeights[i];
+          if (r <= 0) {
+            randomDareItem = pool[i];
+            break;
+          }
+        }
+      }
       setCurrentDare(randomDareItem.text);
       if (onSetUsedDares && !activeUsedDares.includes(randomDareItem.text) && !activeUsedDares.includes(randomDareItem.id)) {
         onSetUsedDares(categoryId, [...activeUsedDares, randomDareItem.text]);
@@ -361,7 +382,9 @@ export const SongList: React.FC<SongListProps> = ({
             currentSinger,
             players,
             appState?.playerDrinks || {},
-            Object.keys(appState?.lastDrinkAward || {})
+            Object.keys(appState?.lastDrinkAward || {}),
+            spinBalanceEnabled,
+            playerSpinWeights
           );
           setDrinkPlan(wheelPlan);
         }
@@ -447,12 +470,13 @@ export const SongList: React.FC<SongListProps> = ({
     setActiveDrinkRecipients({});
   };
 
-  const adminActionHandlersRef = useRef({
+  const adminActionHandlersRef = useRef<Record<string, (...args: any[]) => any>>({
     togglePlay: () => controls.togglePlay(),
     passMic: () => nextTurnRef.current(),
     toggleAutoPass: (enabled?: boolean) => onToggleAutoPassMic?.(enabled ?? !appState?.isAutoPassMicEnabled),
+    toggleSpinBalance: (enabled?: boolean) => onToggleSpinBalance?.(enabled ?? !(appState?.isSpinBalanceEnabled ?? true)),
+    setSpinWeights: (weights?: Record<string, number>) => onSetSpinWeights?.(weights || {}),
     openChallenge: () => {
-      controls.pause();
       setIsScoreModalOpen(true);
     },
     closeChallenge: () => {
@@ -524,8 +548,9 @@ export const SongList: React.FC<SongListProps> = ({
     togglePlay: () => controls.togglePlay(),
     passMic: () => nextTurnRef.current(),
     toggleAutoPass: (enabled?: boolean) => onToggleAutoPassMic?.(enabled ?? !appState?.isAutoPassMicEnabled),
+    toggleSpinBalance: (enabled?: boolean) => onToggleSpinBalance?.(enabled ?? !(appState?.isSpinBalanceEnabled ?? true)),
+    setSpinWeights: (weights?: Record<string, number>) => onSetSpinWeights?.(weights || {}),
     openChallenge: () => {
-      controls.pause();
       setIsScoreModalOpen(true);
     },
     closeChallenge: () => {
@@ -597,11 +622,142 @@ export const SongList: React.FC<SongListProps> = ({
         onRemoveActiveRule?.(ruleId);
       }
     },
+    addPlayer: (playerName?: string) => {
+      const trimmed = (playerName || '').trim();
+      if (!trimmed || !appState || !onUpdatePlayers) return;
+      if (!appState.players.includes(trimmed)) {
+        onUpdatePlayers([...appState.players, trimmed]);
+      }
+    },
+    removePlayer: (targetPlayer?: string) => {
+      if (!targetPlayer || !appState || !onUpdatePlayers || appState.players.length <= 1) return;
+      onUpdatePlayers(appState.players.filter((p) => p !== targetPlayer));
+      releasePlayerName(targetPlayer, true).catch(() => {});
+    },
+    renamePlayer: (oldName?: string, newName?: string) => {
+      const trimmedNew = (newName || '').trim();
+      if (!oldName || !trimmedNew || oldName === trimmedNew || !setAppState) return;
+      setAppState((prev) => {
+        if (prev.players.includes(trimmedNew)) return prev;
+        const nextPlayers = prev.players.map((p) => (p === oldName ? trimmedNew : p));
+        const nextScores = { ...prev.playerScores };
+        if (nextScores[oldName]) {
+          nextScores[trimmedNew] = nextScores[oldName];
+          delete nextScores[oldName];
+        }
+        const nextDrinks = { ...(prev.playerDrinks || {}) };
+        if (nextDrinks[oldName] !== undefined) {
+          nextDrinks[trimmedNew] = nextDrinks[oldName];
+          delete nextDrinks[oldName];
+        }
+        const nextWeights = { ...(prev.playerSpinWeights || {}) };
+        if (nextWeights[oldName] !== undefined) {
+          nextWeights[trimmedNew] = nextWeights[oldName];
+          delete nextWeights[oldName];
+        }
+        const nextImmune = (prev.immunePlayers || []).map((p) => (p === oldName ? trimmedNew : p));
+        return {
+          ...prev,
+          players: nextPlayers,
+          playerScores: nextScores,
+          playerDrinks: nextDrinks,
+          playerSpinWeights: nextWeights,
+          immunePlayers: nextImmune,
+        };
+      });
+    },
+    disconnectPlayer: (targetPlayer?: string) => {
+      if (!targetPlayer) return;
+      releasePlayerName(targetPlayer, true).catch(() => {});
+    },
+    updateHostSettings: (patch?: AdminCommandPayload['hostSettings']) => {
+      if (!patch || !setAppState) return;
+      if (typeof patch.dareBlankStartPct === 'number' || typeof patch.dareBlankEndPct === 'number') {
+        const start = patch.dareBlankStartPct ?? (appState?.dareBlankStartPct ?? 15);
+        const end = patch.dareBlankEndPct ?? (appState?.dareBlankEndPct ?? 85);
+        controls.setDareBlankRange?.(start, end);
+      }
+      setAppState((prev) => {
+        const activeMode = prev.gameMode || 'DARE_DRINK';
+        const prevModeCfg = prev.modeSettings?.[activeMode] || {};
+        const nextModeCfg = {
+          ...prevModeCfg,
+          ...(patch.dareBlanksPerSong !== undefined ? { dareBlanksPerSong: patch.dareBlanksPerSong } : {}),
+          ...(patch.dareMinWordLength !== undefined ? { dareMinWordLength: patch.dareMinWordLength } : {}),
+          ...(patch.dareMaxWordLength !== undefined ? { dareMaxWordLength: patch.dareMaxWordLength } : {}),
+          ...(patch.dareBlankStartPct !== undefined ? { dareBlankStartPct: patch.dareBlankStartPct } : {}),
+          ...(patch.dareBlankEndPct !== undefined ? { dareBlankEndPct: patch.dareBlankEndPct } : {}),
+          ...(patch.showBlankWordIndicators !== undefined ? { showBlankWordIndicators: patch.showBlankWordIndicators } : {}),
+          ...(patch.isBlankRangeMovable !== undefined ? { isBlankRangeMovable: patch.isBlankRangeMovable } : {}),
+          ...(patch.qrQueueEnabled !== undefined ? { qrQueueEnabled: patch.qrQueueEnabled } : {}),
+        };
+        return {
+          ...prev,
+          ...(patch.mainContentMaxWidth !== undefined ? { mainContentMaxWidth: patch.mainContentMaxWidth } : {}),
+          ...(patch.mainContentMaxHeight !== undefined ? { mainContentMaxHeight: patch.mainContentMaxHeight } : {}),
+          ...(patch.inputMode !== undefined ? { inputMode: patch.inputMode } : {}),
+          ...(patch.isAutoResumeEnabled !== undefined ? { isAutoResumeEnabled: patch.isAutoResumeEnabled } : {}),
+          ...(patch.isCountdownEnabled !== undefined ? { isCountdownEnabled: patch.isCountdownEnabled } : {}),
+          ...(patch.showBlankWordIndicators !== undefined ? { showBlankWordIndicators: patch.showBlankWordIndicators } : {}),
+          ...(patch.isBlankRangeMovable !== undefined ? { isBlankRangeMovable: patch.isBlankRangeMovable } : {}),
+          ...(patch.qrQueueEnabled !== undefined ? { qrQueueEnabled: patch.qrQueueEnabled } : {}),
+          ...(patch.dareBlanksPerSong !== undefined ? { dareBlanksPerSong: patch.dareBlanksPerSong } : {}),
+          ...(patch.dareMinWordLength !== undefined ? { dareMinWordLength: patch.dareMinWordLength } : {}),
+          ...(patch.dareMaxWordLength !== undefined ? { dareMaxWordLength: patch.dareMaxWordLength } : {}),
+          ...(patch.dareBlankStartPct !== undefined ? { dareBlankStartPct: patch.dareBlankStartPct } : {}),
+          ...(patch.dareBlankEndPct !== undefined ? { dareBlankEndPct: patch.dareBlankEndPct } : {}),
+          modeSettings: {
+            ...(prev.modeSettings || {}),
+            [activeMode]: nextModeCfg,
+          },
+        };
+      });
+    },
+    refreshLyrics: () => controls.reloadLyrics(),
+    shufflePlaylist: () => controls.shufflePlaylist(),
+    resetSongsDefault: () => onResetSongsToDefault?.(),
+    toggleSong: (songId?: string) => {
+      if (songId) onToggleSongStatus?.(songId);
+    },
+    toggleAllSongs: (enableAll?: boolean) => {
+      if (!setAppState) return;
+      setAppState((prev) => {
+        const activeMode = prev.gameMode || 'DARE_DRINK';
+        const allIds = enableAll ? [] : state.allAvailableSongs.map((s) => s.id);
+        const updatedModeSettings = {
+          ...(prev.modeSettings || {}),
+          [activeMode]: {
+            ...(prev.modeSettings?.[activeMode] || {}),
+            allSongsDisabled: !enableAll,
+            disabledSongs: allIds,
+            enabledSongs: [],
+          },
+        };
+        return {
+          ...prev,
+          allSongsDisabled: !enableAll,
+          disabledSongs: allIds,
+          enabledSongs: [],
+          modeSettings: updatedModeSettings,
+        };
+      });
+    },
+    toggleDare: (dareText?: string) => {
+      if (dareText) onToggleDare?.(dareText);
+    },
+    addCustomDare: (category?: DareCategoryId, dareItem?: DareEntry) => {
+      if (category && dareItem) onAddCustomDare?.(category, dareItem);
+    },
+    removeCustomDare: (category?: DareCategoryId, dareText?: string) => {
+      if (category && dareText) onRemoveCustomDare?.(category, dareText);
+    },
+    toggleRepeatableDare: (dareText?: string) => {
+      if (dareText) onToggleRepeatableDare?.(dareText);
+    },
   };
 
   // Periodic host state sync with remote server & remote skip / admin command triggers
   useEffect(() => {
-    if (!isLocalEnvironment()) return; // Skip remote backend polling on static web hosting
     let isMounted = true;
     const syncState = async () => {
       try {
@@ -614,6 +770,29 @@ export const SongList: React.FC<SongListProps> = ({
           isPlaying: state.isPlaying,
           currentSongTitle: state.currentSong?.title || '',
           isAutoPassMicEnabled: Boolean(appState?.isAutoPassMicEnabled),
+          isSpinBalanceEnabled: appState?.isSpinBalanceEnabled ?? true,
+          playerSpinWeights: appState?.playerSpinWeights || {},
+          upcomingBlanksPreview: state.upcomingBlanksPreview || [],
+          hostSettings: {
+            mainContentMaxWidth: appState?.mainContentMaxWidth || 1400,
+            mainContentMaxHeight: appState?.mainContentMaxHeight ?? 800,
+            inputMode: appState?.inputMode || 'MANUAL',
+            isAutoResumeEnabled: Boolean(appState?.isAutoResumeEnabled),
+            isCountdownEnabled: Boolean(appState?.isCountdownEnabled),
+            showBlankWordIndicators: Boolean(appState?.showBlankWordIndicators),
+            isBlankRangeMovable: appState?.isBlankRangeMovable !== false,
+            dareBlanksPerSong: appState?.dareBlanksPerSong ?? 3,
+            dareMinWordLength: appState?.dareMinWordLength ?? 3,
+            dareMaxWordLength: appState?.dareMaxWordLength ?? 10,
+            dareBlankStartPct: appState?.dareBlankStartPct ?? 15,
+            dareBlankEndPct: appState?.dareBlankEndPct ?? 85,
+          },
+          disabledSongs: appState?.disabledSongs || [],
+          enabledSongs: appState?.enabledSongs || [],
+          allSongsDisabled: Boolean(appState?.allSongsDisabled),
+          disabledDares: appState?.disabledDares || [],
+          repeatableDares: appState?.repeatableDares || [],
+          customDares: appState?.customDares || {},
           playerScores: appState?.playerScores || {},
           playerDrinks: appState?.playerDrinks || {},
           immunePlayers: appState?.immunePlayers || [],
@@ -655,6 +834,12 @@ export const SongList: React.FC<SongListProps> = ({
                     break;
                   case 'TOGGLE_AUTO_PASS':
                     handlers.toggleAutoPass(cmd.payload?.enabled);
+                    break;
+                  case 'TOGGLE_SPIN_BALANCE':
+                    handlers.toggleSpinBalance(cmd.payload?.enabled);
+                    break;
+                  case 'SET_SPIN_WEIGHTS':
+                    handlers.setSpinWeights(cmd.payload?.spinWeights);
                     break;
                   case 'OPEN_CHALLENGE':
                     handlers.openChallenge();
@@ -706,6 +891,48 @@ export const SongList: React.FC<SongListProps> = ({
                   case 'REMOVE_ACTIVE_RULE':
                     handlers.removeActiveRule(cmd.payload?.ruleId);
                     break;
+                  case 'ADD_PLAYER':
+                    handlers.addPlayer(cmd.payload?.playerName);
+                    break;
+                  case 'REMOVE_PLAYER':
+                    handlers.removePlayer(cmd.payload?.targetPlayer);
+                    break;
+                  case 'RENAME_PLAYER':
+                    handlers.renamePlayer(cmd.payload?.targetPlayer, cmd.payload?.newName);
+                    break;
+                  case 'DISCONNECT_PLAYER':
+                    handlers.disconnectPlayer(cmd.payload?.targetPlayer);
+                    break;
+                  case 'UPDATE_HOST_SETTINGS':
+                    handlers.updateHostSettings(cmd.payload?.hostSettings);
+                    break;
+                  case 'REFRESH_LYRICS':
+                    handlers.refreshLyrics();
+                    break;
+                  case 'SHUFFLE_PLAYLIST':
+                    handlers.shufflePlaylist();
+                    break;
+                  case 'RESET_SONGS_DEFAULT':
+                    handlers.resetSongsDefault();
+                    break;
+                  case 'TOGGLE_SONG':
+                    handlers.toggleSong(cmd.payload?.songId);
+                    break;
+                  case 'TOGGLE_ALL_SONGS':
+                    handlers.toggleAllSongs(cmd.payload?.enabled);
+                    break;
+                  case 'TOGGLE_DARE':
+                    handlers.toggleDare(cmd.payload?.dareText);
+                    break;
+                  case 'ADD_CUSTOM_DARE':
+                    handlers.addCustomDare(cmd.payload?.dareCategory, cmd.payload?.dareItem);
+                    break;
+                  case 'REMOVE_CUSTOM_DARE':
+                    handlers.removeCustomDare(cmd.payload?.dareCategory, cmd.payload?.dareText);
+                    break;
+                  case 'TOGGLE_REPEATABLE_DARE':
+                    handlers.toggleRepeatableDare(cmd.payload?.dareText);
+                    break;
                 }
               }
             }
@@ -734,6 +961,8 @@ export const SongList: React.FC<SongListProps> = ({
     appState?.playerScores,
     appState?.playerDrinks,
     appState?.isAutoPassMicEnabled,
+    appState?.isSpinBalanceEnabled,
+    appState?.playerSpinWeights,
     currentSinger,
     nextPlayer,
     state.isPlaying,
@@ -747,6 +976,25 @@ export const SongList: React.FC<SongListProps> = ({
     activeDrinkRecipients,
     appState?.immunePlayers,
     appState?.activeRules,
+    state.upcomingBlanksPreview,
+    appState?.mainContentMaxWidth,
+    appState?.mainContentMaxHeight,
+    appState?.inputMode,
+    appState?.isAutoResumeEnabled,
+    appState?.isCountdownEnabled,
+    appState?.showBlankWordIndicators,
+    appState?.isBlankRangeMovable,
+    appState?.dareBlanksPerSong,
+    appState?.dareMinWordLength,
+    appState?.dareMaxWordLength,
+    appState?.dareBlankStartPct,
+    appState?.dareBlankEndPct,
+    appState?.disabledSongs,
+    appState?.enabledSongs,
+    appState?.allSongsDisabled,
+    appState?.disabledDares,
+    appState?.repeatableDares,
+    appState?.customDares,
     onUpdateRemoteState,
   ]);
 
@@ -1316,11 +1564,6 @@ export const SongList: React.FC<SongListProps> = ({
                           <div style={{ padding: '40px', color: '#64748b', fontSize: '0.85rem' }}>Generating QR...</div>
                         ) : qrDataUrl ? (
                           <img src={qrDataUrl} alt="Scan to Queue Songs" width={180} height={180} />
-                        ) : !isLocalEnvironment() ? (
-                          <div style={{ padding: '24px 16px', color: '#94a3b8', fontSize: '0.82rem', textAlign: 'center', lineHeight: '1.4' }}>
-                            <p style={{ margin: '0 0 8px 0', color: '#38bdf8', fontWeight: 600 }}>Local Network Feature</p>
-                            QR Mobile Remote runs when hosting locally on your Wi-Fi via <code>Setup_And_Run.bat</code> or Desktop app.
-                          </div>
                         ) : (
                           <div style={{ padding: '40px', color: '#64748b', fontSize: '0.85rem' }}>Unable to load QR</div>
                         )}
@@ -1332,9 +1575,36 @@ export const SongList: React.FC<SongListProps> = ({
                         </div>
                       )}
 
+                      {!isLocalEnvironment() && remoteUrl && (
+                        <div style={{ marginTop: '6px', textAlign: 'center', fontSize: '0.82rem', color: '#94a3b8' }}>
+                          Room Code:{' '}
+                          <span
+                            style={{
+                              fontFamily: 'monospace',
+                              fontWeight: 700,
+                              fontSize: '0.95rem',
+                              color: '#38bdf8',
+                              letterSpacing: '2px',
+                              backgroundColor: 'rgba(56, 189, 248, 0.12)',
+                              padding: '2px 8px',
+                              borderRadius: '4px',
+                              border: '1px solid rgba(56, 189, 248, 0.3)',
+                            }}
+                          >
+                            {new URLSearchParams(remoteUrl.split('?')[1] || '').get('room') || 'PARTY'}
+                          </span>
+                        </div>
+                      )}
+
                       <div className={styles.qrWifiNotice} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
                         <Wifi size={14} style={{ color: '#06b6d4', flexShrink: 0 }} />
-                        <span>Same Wi-Fi required: Phones must be on the same local network. <strong>No internet needed.</strong></span>
+                        <span>
+                          {isLocalEnvironment() ? (
+                            <>Same Wi-Fi required: Phones must be on the same local network. <strong>No internet needed.</strong></>
+                          ) : (
+                            <>🌐 Online Cloud Room: Scan with any phone camera or open the link to join from anywhere!</>
+                          )}
+                        </span>
                       </div>
 
                       {Boolean((window as any).desktop?.isElectron) && (

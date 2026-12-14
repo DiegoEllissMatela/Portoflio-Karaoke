@@ -88,6 +88,8 @@ const DEFAULT_APP_STATE: AppState = {
   },
   qrQueueEnabled: false,
   isAutoPassMicEnabled: false,
+  isSpinBalanceEnabled: true,
+  playerSpinWeights: {},
   claimedPlayers: {},
   playerQueues: {},
   dareBlanksPerSong: 3,
@@ -747,6 +749,14 @@ const DesktopKaraokeApp: React.FC = () => {
     setAppState(prev => ({ ...prev, isAutoPassMicEnabled: enabled }));
   };
 
+  const handleToggleSpinBalance = (enabled: boolean) => {
+    setAppState(prev => ({ ...prev, isSpinBalanceEnabled: enabled }));
+  };
+
+  const handleSetSpinWeights = (weights: Record<string, number>) => {
+    setAppState(prev => ({ ...prev, playerSpinWeights: weights }));
+  };
+
 
 
   return (
@@ -822,6 +832,8 @@ const DesktopKaraokeApp: React.FC = () => {
           onToggleQrQueue={handleToggleQrQueue}
           onUpdateRemoteState={handleUpdateRemoteState}
           onToggleAutoPassMic={handleToggleAutoPassMic}
+          onToggleSpinBalance={handleToggleSpinBalance}
+          onSetSpinWeights={handleSetSpinWeights}
           onGrantImmunity={handleGrantImmunity}
           onRevokeImmunity={handleRevokeImmunity}
           onAddActiveRule={handleAddActiveRule}

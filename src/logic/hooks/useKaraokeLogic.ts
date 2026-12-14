@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import type { Song, KaraokeState, AudioControls, AppState, LyricLine } from '../types/logicTypes';
+import type { Song, KaraokeState, AudioControls, AppState, LyricLine, UpcomingBlankSongPreview } from '../types/logicTypes';
 import { fetchAndParseLRC, parseLyrics } from '../utils/lrcParser';
 import { shuffleWithArtistSeparation, normalizeArtistName } from '../utils/shuffleUtils';
 import { midiPlayer } from '../services/midiPlayerService';
+import { MidiParser } from '../utils/midiParser';
 import { loadSongCatalog, getLoadedSongs, isCatalogReady } from '../services/songCatalogService';
 import { DEFAULT_ALBUM_ART } from '../utils/albumArtUtils';
 
@@ -42,6 +43,22 @@ export function getEffectiveDuration(totalDuration = 0, lyrics?: LyricLine[]): n
   return 180;
 }
 
+function createSeededRandom(seed: string): () => number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  let a = h >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 function processDareLyrics(
   lyrics: LyricLine[],
   blanksPerSong: number,
@@ -49,7 +66,8 @@ function processDareLyrics(
   maxLength: number,
   startPct = 15,
   endPct = 85,
-  totalDuration = 0
+  totalDuration = 0,
+  seed?: string
 ): LyricLine[] {
   const processed = lyrics.map(l => ({ ...l, blankedWords: [] as string[] }));
   const candidates: { lineIdx: number; wordIdx: number; word: string }[] = [];
@@ -161,9 +179,10 @@ function processDareLyrics(
     }
   }
 
+  const rand = seed ? createSeededRandom(seed) : Math.random;
   const selected: { lineIdx: number; wordIdx: number; word: string }[] = [];
   for (let i = 0; i < blanksPerSong && candidates.length > 0; i++) {
-    const randIdx = Math.floor(Math.random() * candidates.length);
+    const randIdx = Math.floor(rand() * candidates.length);
     selected.push(candidates[randIdx]);
     candidates.splice(randIdx, 1);
   }
@@ -205,6 +224,26 @@ export function useKaraokeLogic(
   const recognitionRef = useRef<any>(null);
   const requestRef = useRef<number | null>(null);
   const isMicScoringRef = useRef<boolean>(false);
+  const sessionBlankNonceRef = useRef<number>(1);
+  const songBlankNonceRef = useRef<Record<string, number>>({});
+  const [blankNonceTick, setBlankNonceTick] = useState<number>(0);
+  const [upcomingBlanksPreview, setUpcomingBlanksPreview] = useState<UpcomingBlankSongPreview[]>([]);
+
+  const getSongBlankSeed = useCallback((songId: string) => {
+    const songNonce = songBlankNonceRef.current[songId] ?? 0;
+    return `${songId}:${sessionBlankNonceRef.current}:${songNonce}`;
+  }, []);
+
+  const bumpSongBlankNonce = useCallback((songId?: string) => {
+    if (!songId) return;
+    songBlankNonceRef.current[songId] = (songBlankNonceRef.current[songId] ?? 0) + 1;
+    setBlankNonceTick((t) => t + 1);
+  }, []);
+
+  const bumpSessionBlankNonce = useCallback(() => {
+    sessionBlankNonceRef.current += 1;
+    setBlankNonceTick((t) => t + 1);
+  }, []);
 
   const [allSongs, setAllSongs] = useState<Song[]>(() => getLoadedSongs());
   const [isLoadingCatalog, setIsLoadingCatalog] = useState<boolean>(!isCatalogReady());
@@ -223,11 +262,13 @@ export function useKaraokeLogic(
     const modeConfig = appState?.modeSettings?.[currentMode];
     const disabled = modeConfig?.disabledSongs ?? appState?.disabledSongs ?? [];
     const enabled = modeConfig?.enabledSongs ?? appState?.enabledSongs ?? [];
-    const isWhitelist = modeConfig?.allSongsDisabled ?? appState?.allSongsDisabled ?? (enabled.length > 0);
+    const isWhitelist = modeConfig
+      ? (modeConfig.allSongsDisabled ?? (enabled.length > 0))
+      : (appState?.allSongsDisabled ?? (enabled.length > 0));
     const enabledSet = new Set(enabled);
     const disabledSet = new Set(disabled);
     const pool = allSongs.length > 0 ? allSongs : USER_SONGS;
-    return pool.filter(song => {
+    const filtered = pool.filter(song => {
       const isSongDisabled = disabledSet.has(song.id);
       const isSongEnabled = enabledSet.has(song.id);
       if (isWhitelist) {
@@ -236,6 +277,7 @@ export function useKaraokeLogic(
       const isDefaultHidden = song.isHiddenByDefault && !isSongEnabled;
       return !isSongDisabled && !isDefaultHidden;
     });
+    return filtered.length > 0 ? filtered : pool;
   });
   const [currentSong, setCurrentSong] = useState<Song | null>(playlist.length > 0 ? playlist[0] : null);
 
@@ -383,7 +425,8 @@ export function useKaraokeLogic(
               curApp?.dareMaxWordLength ?? 10,
               startPct,
               endPct,
-              audioDur
+              audioDur,
+              getSongBlankSeed(curSong.id)
             );
             setCurrentSong(prev => prev ? { ...prev, duration: audioDur, lyrics: newLyrics } : null);
           }
@@ -562,7 +605,8 @@ export function useKaraokeLogic(
             curApp?.dareMaxWordLength ?? 10,
             blankRangeRef.current.start,
             blankRangeRef.current.end,
-            effectiveDur
+            effectiveDur,
+            getSongBlankSeed(currentSong.id)
           );
         }
 
@@ -592,7 +636,8 @@ export function useKaraokeLogic(
             curApp?.dareMaxWordLength ?? 10,
             blankRangeRef.current.start,
             blankRangeRef.current.end,
-            effectiveDur
+            effectiveDur,
+            getSongBlankSeed(currentSong.id)
           );
 
           setCurrentSong(prev => prev ? { ...prev, lyrics: newLyrics } : null);
@@ -627,7 +672,8 @@ export function useKaraokeLogic(
                 maxLen,
                 startPct,
                 endPct,
-                data.durationSec
+                data.durationSec,
+                getSongBlankSeed(currentSong.id)
               );
               const effDur = getEffectiveDuration(data.durationSec, midiLyrics);
               lastBlankSyncKeyRef.current = [currentSong.id, midiLyrics.length, effDur.toFixed(2), startPct, endPct, blanks, minLen, maxLen].join('|');
@@ -980,6 +1026,8 @@ export function useKaraokeLogic(
 
   useEffect(() => {
     if ((appState?.gameMode === 'DARE_DRINK' || appState?.gameMode === 'JUST_DRINK' || appState?.gameMode === 'DARE')) {
+      sessionBlankNonceRef.current += 1;
+      setBlankNonceTick((t) => t + 1);
       const blanks = appState.dareBlanksPerSong ?? 3;
       const minLen = appState.dareMinWordLength ?? 3;
       const maxLen = appState.dareMaxWordLength ?? 10;
@@ -989,9 +1037,10 @@ export function useKaraokeLogic(
       // Update current song instantly
       if (currentSong) {
         const totalDur = duration > 0 ? duration : (currentSong.duration || 0);
+        const seed = getSongBlankSeed(currentSong.id);
         setCurrentSong(prev => prev ? {
           ...prev,
-          lyrics: processDareLyrics(prev.lyrics, blanks, minLen, maxLen, startPct, endPct, totalDur)
+          lyrics: processDareLyrics(prev.lyrics, blanks, minLen, maxLen, startPct, endPct, totalDur, seed)
         } : prev);
       }
 
@@ -999,11 +1048,11 @@ export function useKaraokeLogic(
       setPlaylist(prevPlaylist =>
         prevPlaylist.map(s => s.lyrics.length > 0 ? {
           ...s,
-          lyrics: processDareLyrics(s.lyrics, blanks, minLen, maxLen, startPct, endPct, s.duration || 0)
+          lyrics: processDareLyrics(s.lyrics, blanks, minLen, maxLen, startPct, endPct, s.duration || 0, getSongBlankSeed(s.id))
         } : s)
       );
     }
-  }, [appState?.gameMode, appState?.dareBlanksPerSong, appState?.dareMinWordLength, appState?.dareMaxWordLength, appState?.dareBlankStartPct, appState?.dareBlankEndPct]);
+  }, [appState?.gameMode, appState?.dareBlanksPerSong, appState?.dareMinWordLength, appState?.dareMaxWordLength, appState?.dareBlankStartPct, appState?.dareBlankEndPct, getSongBlankSeed]);
 
   // Controls Map
   const play = useCallback(() => {
@@ -1176,15 +1225,19 @@ export function useKaraokeLogic(
         maxLen,
         startPct,
         endPct,
-        dur
+        dur,
+        getSongBlankSeed(song.id)
       ),
     };
-  }, []);
+  }, [getSongBlankSeed]);
 
   const selectSong = useCallback(
     (songId: string) => {
       const song = playlist.find((s) => s.id === songId) || USER_SONGS.find((s) => s.id === songId);
       if (song) {
+        if (currentSong && currentSong.id !== song.id) {
+          bumpSongBlankNonce(currentSong.id);
+        }
         setPitchState(0);
         midiPlayer.setPitch(0);
         durationRef.current = 0;
@@ -1193,7 +1246,7 @@ export function useKaraokeLogic(
         setIsPlaying(true);
       }
     },
-    [playlist, prepareSongWithDareBlanks]
+    [playlist, currentSong, prepareSongWithDareBlanks, bumpSongBlankNonce]
   );
 
   const nextSong = useCallback(() => {
@@ -1201,6 +1254,9 @@ export function useKaraokeLogic(
     midiPlayer.setPitch(0);
     durationRef.current = 0;
     setDuration(0);
+    if (currentSong) {
+      bumpSongBlankNonce(currentSong.id);
+    }
     if (songQueue.length > 0) {
       const nextQueuedSong = songQueue[0];
       setSongQueue(prev => prev.slice(1));
@@ -1213,7 +1269,7 @@ export function useKaraokeLogic(
     const nextIndex = (currentIndex + 1) % playlist.length;
     setCurrentSong(prepareSongWithDareBlanks(playlist[nextIndex]));
     setIsPlaying(true);
-  }, [currentSong, playlist, songQueue, prepareSongWithDareBlanks]);
+  }, [currentSong, playlist, songQueue, prepareSongWithDareBlanks, bumpSongBlankNonce]);
 
   const addToQueue = useCallback((song: Song) => {
     setSongQueue(prev => [...prev, song]);
@@ -1229,17 +1285,19 @@ export function useKaraokeLogic(
 
   const prevSong = useCallback(() => {
     if (!currentSong) return;
+    bumpSongBlankNonce(currentSong.id);
     const currentIndex = playlist.findIndex((s) => s.id === currentSong.id);
     const prevIndex = (currentIndex - 1 + playlist.length) % playlist.length;
     durationRef.current = 0;
     setDuration(0);
     setCurrentSong(prepareSongWithDareBlanks(playlist[prevIndex]));
     setIsPlaying(true);
-  }, [currentSong, playlist, prepareSongWithDareBlanks]);
+  }, [currentSong, playlist, prepareSongWithDareBlanks, bumpSongBlankNonce]);
 
   const setLyricScale = useCallback((scale: number) => setLyricScaleState(scale), []);
 
   const shufflePlaylist = useCallback(() => {
+    bumpSessionBlankNonce();
     setPlaylist(prev => {
       if (prev.length <= 1) return prev;
 
@@ -1266,7 +1324,7 @@ export function useKaraokeLogic(
       }
       return shuffled;
     });
-  }, [currentSong, isPlaying]);
+  }, [currentSong, isPlaying, bumpSessionBlankNonce]);
 
   const loadCustomSong = useCallback(
     (title: string, artist: string, lrcContent: string, audioFile?: File) => {
@@ -1290,6 +1348,7 @@ export function useKaraokeLogic(
   );
 
   const reloadLyrics = useCallback(async () => {
+    bumpSessionBlankNonce();
     const updatedPlaylist = await Promise.all(
       playlist.map(async (song) => {
         if (!song.lyricsUrl) return song;
@@ -1305,7 +1364,8 @@ export function useKaraokeLogic(
               appState.dareMaxWordLength ?? 10,
               appState.dareBlankStartPct ?? 15,
               appState.dareBlankEndPct ?? 85,
-              song.duration || 0
+              song.duration || 0,
+              getSongBlankSeed(song.id)
             );
           }
           if (fetchedLyrics.length > 0) {
@@ -1330,14 +1390,16 @@ export function useKaraokeLogic(
         setCurrentSong(updatedCurrentSong);
       }
     }
-  }, [playlist, currentSong, appState?.gameMode, appState?.dareBlanksPerSong, appState?.dareMinWordLength, appState?.dareMaxWordLength]);
+  }, [playlist, currentSong, appState?.gameMode, appState?.dareBlanksPerSong, appState?.dareMinWordLength, appState?.dareMaxWordLength, bumpSessionBlankNonce, getSongBlankSeed]);
 
   useEffect(() => {
     const currentMode = appState?.gameMode || 'NORMAL';
     const modeConfig = appState?.modeSettings?.[currentMode];
     const disabled = modeConfig?.disabledSongs ?? appState?.disabledSongs ?? [];
     const enabled = modeConfig?.enabledSongs ?? appState?.enabledSongs ?? [];
-    const isWhitelist = modeConfig?.allSongsDisabled ?? appState?.allSongsDisabled ?? (enabled.length > 0);
+    const isWhitelist = modeConfig
+      ? (modeConfig.allSongsDisabled ?? (enabled.length > 0))
+      : (appState?.allSongsDisabled ?? (enabled.length > 0));
     const enabledSet = new Set(enabled);
     const disabledSet = new Set(disabled);
     const pool = allSongs.length > 0 ? allSongs : USER_SONGS;
@@ -1350,8 +1412,9 @@ export function useKaraokeLogic(
       const isDefaultHidden = song.isHiddenByDefault && !isSongEnabled;
       return !isSongDisabled && !isDefaultHidden;
     });
+    const finalSongs = filtered.length > 0 ? filtered : pool;
     // Shuffled with balanced artist separation so songs aren't in rigid alphabetical order
-    const shuffled = shuffleWithArtistSeparation(filtered);
+    const shuffled = shuffleWithArtistSeparation(finalSongs);
     setPlaylist(shuffled);
     if (!currentSong && shuffled.length > 0) {
       setCurrentSong(shuffled[0]);
@@ -1359,6 +1422,7 @@ export function useKaraokeLogic(
   }, [allSongs, appState?.disabledSongs, appState?.enabledSongs, appState?.allSongsDisabled, appState?.gameMode, appState?.modeSettings]);
 
   const setDareBlankRange = useCallback((startPct: number, endPct: number) => {
+    bumpSessionBlankNonce();
     const safeStart = Math.max(0, Math.min(95, Math.round(startPct)));
     const safeEnd = Math.max(safeStart + 5, Math.min(100, Math.round(endPct)));
     blankRangeRef.current = { start: safeStart, end: safeEnd };
@@ -1397,7 +1461,8 @@ export function useKaraokeLogic(
         maxLen,
         safeStart,
         safeEnd,
-        dur
+        dur,
+        getSongBlankSeed(prev.id)
       );
       const effDur = getEffectiveDuration(dur, newLyrics);
       lastBlankSyncKeyRef.current = [prev.id, newLyrics.length, effDur.toFixed(2), safeStart, safeEnd, blanks, minLen, maxLen].join('|');
@@ -1420,12 +1485,183 @@ export function useKaraokeLogic(
             maxLen,
             safeStart,
             safeEnd,
-            song.duration || 0
+            song.duration || 0,
+            getSongBlankSeed(song.id)
           ),
         };
       })
     );
-  }, [setAppState]);
+  }, [setAppState, bumpSessionBlankNonce, getSongBlankSeed]);
+
+  // Pre-compute deterministic blanked words for the next 3 upcoming songs (for Admin 5-tap preview)
+  useEffect(() => {
+    let cancelled = false;
+    const isDare =
+      appState?.gameMode === 'DARE_DRINK' ||
+      appState?.gameMode === 'JUST_DRINK' ||
+      appState?.gameMode === 'DARE';
+
+    if (!isDare || playlist.length === 0) {
+      setUpcomingBlanksPreview([]);
+      return;
+    }
+
+    const upcomingSongs: Song[] = [];
+    const seenIds = new Set<string>();
+
+    for (const qSong of songQueue) {
+      if (upcomingSongs.length >= 3) break;
+      if (!seenIds.has(qSong.id)) {
+        upcomingSongs.push(qSong);
+        seenIds.add(qSong.id);
+      }
+    }
+
+    if (upcomingSongs.length < 3 && playlist.length > 0) {
+      const currentIdx = currentSong ? playlist.findIndex((s) => s.id === currentSong.id) : -1;
+      const startIdx = currentIdx >= 0 ? currentIdx + 1 : 0;
+      for (let offset = 0; offset < playlist.length && upcomingSongs.length < 3; offset++) {
+        const candidate = playlist[(startIdx + offset) % playlist.length];
+        if (!candidate) continue;
+        if (currentSong && candidate.id === currentSong.id && playlist.length > 1) continue;
+        if (!seenIds.has(candidate.id)) {
+          upcomingSongs.push(candidate);
+          seenIds.add(candidate.id);
+        }
+      }
+    }
+
+    const blanks = appState?.dareBlanksPerSong ?? 3;
+    const minLen = appState?.dareMinWordLength ?? 3;
+    const maxLen = appState?.dareMaxWordLength ?? 10;
+    const startPct = appState?.dareBlankStartPct ?? 15;
+    const endPct = appState?.dareBlankEndPct ?? 85;
+
+    const computePreviews = async () => {
+      const fetchedUpdates = new Map<string, { lyrics: LyricLine[]; duration?: number }>();
+
+      const previews: UpcomingBlankSongPreview[] = await Promise.all(
+        upcomingSongs.map(async (song) => {
+          let lyrics = song.lyrics;
+          let songDuration = song.duration || 0;
+          const midiSrc = song.midiUrl || song.audioUrl;
+          const isMidiTrack = Boolean(
+            song.midiUrl ||
+            (midiSrc && /\.(mid|kar)$/i.test(midiSrc))
+          );
+
+          if ((!lyrics || lyrics.length === 0) && song.lyricsUrl) {
+            try {
+              const parsed = await fetchAndParseLRC(song.lyricsUrl);
+              if (parsed.lyrics && parsed.lyrics.length > 0) {
+                lyrics = parsed.lyrics;
+                fetchedUpdates.set(song.id, { lyrics });
+              }
+            } catch {
+              // Ignore fetch error for preview
+            }
+          } else if ((!lyrics || lyrics.length === 0) && isMidiTrack && midiSrc) {
+            try {
+              const res = await fetch(midiSrc);
+              if (res.ok) {
+                const buffer = await res.arrayBuffer();
+                const header = new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength));
+                if (
+                  header.length >= 4 &&
+                  header[0] === 0x4d &&
+                  header[1] === 0x54 &&
+                  header[2] === 0x68 &&
+                  header[3] === 0x64
+                ) {
+                  const parsed = new MidiParser(buffer).parse();
+                  if (parsed.parsedLyrics && parsed.parsedLyrics.length > 0) {
+                    lyrics = parsed.parsedLyrics;
+                    songDuration = parsed.durationSec || songDuration;
+                    fetchedUpdates.set(song.id, {
+                      lyrics,
+                      duration: parsed.durationSec > 0 ? parsed.durationSec : undefined,
+                    });
+                  }
+                }
+              }
+            } catch {
+              // Ignore MIDI prefetch error for preview
+            }
+          }
+
+          if (!lyrics || lyrics.length === 0) {
+            return {
+              songId: song.id,
+              title: song.title,
+              artist: song.artist,
+              blankedWords: [],
+              isMidiPending: isMidiTrack,
+            };
+          }
+
+          const processed = processDareLyrics(
+            lyrics,
+            blanks,
+            minLen,
+            maxLen,
+            startPct,
+            endPct,
+            songDuration,
+            getSongBlankSeed(song.id)
+          );
+          const words: string[] = [];
+          for (const line of processed) {
+            if (line.blankedWords && line.blankedWords.length > 0) {
+              words.push(...line.blankedWords);
+            }
+          }
+
+          return {
+            songId: song.id,
+            title: song.title,
+            artist: song.artist,
+            blankedWords: words,
+          };
+        })
+      );
+
+      if (cancelled) return;
+
+      if (fetchedUpdates.size > 0) {
+        setPlaylist((prev) =>
+          prev.map((s) => {
+            const upd = fetchedUpdates.get(s.id);
+            if (!upd) return s;
+            return {
+              ...s,
+              ...(!s.lyrics || s.lyrics.length === 0 ? { lyrics: upd.lyrics } : {}),
+              ...(upd.duration && (!s.duration || s.duration <= 0) ? { duration: upd.duration } : {}),
+            };
+          })
+        );
+      }
+
+      setUpcomingBlanksPreview(previews);
+    };
+
+    computePreviews();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    appState?.gameMode,
+    appState?.dareBlanksPerSong,
+    appState?.dareMinWordLength,
+    appState?.dareMaxWordLength,
+    appState?.dareBlankStartPct,
+    appState?.dareBlankEndPct,
+    currentSong?.id,
+    playlist,
+    songQueue,
+    blankNonceTick,
+    getSongBlankSeed,
+  ]);
 
   return {
     state: {
@@ -1452,6 +1688,7 @@ export function useKaraokeLogic(
       isAudioLoading,
       audioLoadingProgress,
       songEndedCount,
+      upcomingBlanksPreview,
     },
     controls: {
       play,

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useId } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useId } from 'react';
 import { Undo2 } from 'lucide-react';
 import type { DrinkWheelPlan } from '../../../logic/utils/drinkWheelEngine';
 import styles from './DrinkWheel.module.scss';
@@ -25,9 +25,14 @@ function splitLabel(str: string): string[] {
   return [words.slice(0, mid).join(' '), words.slice(mid).join(' ')];
 }
 
+interface WheelSliceItem {
+  label: string;
+  icon?: string;
+}
+
 interface WheelCanvasProps {
   title: string;
-  items: string[];
+  items: WheelSliceItem[];
   winningIndex: number;
   durationMs?: number;
   onDone: () => void;
@@ -46,13 +51,40 @@ const WheelCanvas: React.FC<WheelCanvasProps> = ({
   onDoneRef.current = onDone;
   const gradientPrefix = useId().replace(/:/g, '_');
 
-  const count = Math.max(1, items.length);
+  // Stable key so parent re-renders (e.g. 500ms remote sync) never reset the spin or re-roll randomCopy
+  const itemsKey = items.map((it) => `${it.icon || ''}\u0001${it.label}`).join('\0');
+
+  // Repeat slices evenly so the wheel always has at least 8 slices (e.g., 3 items -> 9 slices)
+  const { expandedItems, expandedWinningIndex } = useMemo(() => {
+    const base: WheelSliceItem[] = itemsKey
+      ? itemsKey.split('\0').map((entry) => {
+          const [icon, ...rest] = entry.split('\u0001');
+          return { icon: icon || undefined, label: rest.join('\u0001') };
+        })
+      : [{ label: '' }];
+    const minSlices = 8;
+    const repeatCount = base.length < minSlices ? Math.ceil(minSlices / base.length) : 1;
+    const repeated: WheelSliceItem[] = [];
+    for (let r = 0; r < repeatCount; r++) {
+      for (const item of base) {
+        repeated.push(item);
+      }
+    }
+    const safeWinIdx = Math.max(0, Math.min(winningIndex, base.length - 1));
+    const randomCopy = Math.floor(Math.random() * repeatCount);
+    return {
+      expandedItems: repeated,
+      expandedWinningIndex: safeWinIdx + randomCopy * base.length,
+    };
+  }, [itemsKey, winningIndex]);
+
+  const count = Math.max(1, expandedItems.length);
   const sliceAngle = 360 / count;
 
   useEffect(() => {
     // 5 full rotations (1800 deg) plus slice positioning so the winning segment points directly UP at the arrow (270 deg)
     const extraRotations = 5 * 360;
-    const targetSliceCenter = winningIndex * sliceAngle + sliceAngle / 2;
+    const targetSliceCenter = expandedWinningIndex * sliceAngle + sliceAngle / 2;
     // Align targetSliceCenter with top pointer (270 deg in SVG polar coord system)
     let finalAngle = extraRotations + (270 - targetSliceCenter);
     while (finalAngle < extraRotations) finalAngle += 360;
@@ -78,7 +110,7 @@ const WheelCanvas: React.FC<WheelCanvasProps> = ({
       clearTimeout(landTimer);
       clearTimeout(doneTimer);
     };
-  }, [winningIndex, sliceAngle, durationMs]);
+  }, [expandedWinningIndex, sliceAngle, durationMs]);
 
   // Radius for SVG coordinate space
   const size = 500;
@@ -121,7 +153,8 @@ const WheelCanvas: React.FC<WheelCanvasProps> = ({
 
             {/* Slices with strict circle clipping */}
             <g clipPath={`url(#${gradientPrefix}_wheelClip)`}>
-              {items.map((label, idx) => {
+              {expandedItems.map((sliceItem, idx) => {
+                const { label, icon } = sliceItem;
                 const startA = idx * sliceAngle;
                 const endA = (idx + 1) * sliceAngle;
                 const startRad = (startA * Math.PI) / 180;
@@ -138,17 +171,29 @@ const WheelCanvas: React.FC<WheelCanvasProps> = ({
                   ? `M ${center} ${center - radius} A ${radius} ${radius} 0 1 1 ${center - 0.01} ${center - radius} Z`
                   : `M ${center} ${center} L ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2} Z`;
 
-                const color = SEGMENT_COLORS[idx % SEGMENT_COLORS.length];
-                const isWinner = isLanded && idx === winningIndex;
+                let colorIdx = idx % SEGMENT_COLORS.length;
+                if (idx === count - 1 && count > 1 && colorIdx === 0) {
+                  colorIdx = 2;
+                }
+                const color = SEGMENT_COLORS[colorIdx];
+                const isWinner = isLanded && idx === expandedWinningIndex;
 
-                // Text position: positioned neatly within the wedge sweet spot
-                const textR = radius * 0.58;
+                // Text & icon positions: keep generous gap between center pin, text, and outer rim icon
+                const textR = icon ? radius * 0.46 : radius * 0.58;
                 const tx = center + textR * Math.cos(midRad);
                 const ty = center + textR * Math.sin(midRad);
-                // Rotate text to follow the ray outward
+                const iconR = radius * 0.86;
+                const ix = center + iconR * Math.cos(midRad);
+                const iy = center + iconR * Math.sin(midRad);
+                // Rotate text and icon to share the same clean radial orientation
                 const textAngleDeg = ((startA + endA) / 2);
                 const lines = splitLabel(label);
-                const baseFontSize = count > 8 ? 12 : count > 5 ? 13 : 15;
+                const maxLineLen = Math.max(...lines.map((l) => l.length));
+                const baseFontSize =
+                  maxLineLen > 14 ? 11 :
+                  maxLineLen > 11 ? 12 :
+                  count > 10 ? 12 :
+                  count > 8 ? 13 : 15;
 
                 return (
                   <g key={idx}>
@@ -159,6 +204,17 @@ const WheelCanvas: React.FC<WheelCanvasProps> = ({
                       strokeWidth="3"
                       className={isWinner ? styles.winningSlice : ''}
                     />
+                    {icon && (
+                      <g transform={`translate(${ix}, ${iy}) rotate(${textAngleDeg})`}>
+                        <text
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fontSize={count > 10 ? 15 : 18}
+                        >
+                          {icon}
+                        </text>
+                      </g>
+                    )}
                     <g transform={`translate(${tx}, ${ty}) rotate(${textAngleDeg})`}>
                       <text
                         textAnchor="middle"
@@ -320,8 +376,12 @@ export const DrinkWheel: React.FC<DrinkWheelProps> = ({
       {phase === 0 && (
         <WheelCanvas
           key="stage1-wheel"
-          title="Spin the Wheel!"
-          items={plan.stage1Tasks.map(t => t.label)}
+          title={
+            plan.stage1Tasks[0]?.category === 'DRINK_WITH_PARTNER'
+              ? '🍻 Drink With...'
+              : 'Spin the Wheel!'
+          }
+          items={plan.stage1Tasks.map(t => ({ label: t.label, icon: t.icon }))}
           winningIndex={plan.stage1WinningIndex}
           durationMs={4500}
           onDone={advance}
@@ -384,7 +444,7 @@ export const DrinkWheel: React.FC<DrinkWheelProps> = ({
                 ? `Picking player ${phase} of ${stage2Rounds.length}...`
                 : 'Choosing a player...'
             }
-            items={stage2Rounds[phase - 1].playerPool}
+            items={stage2Rounds[phase - 1].playerPool.map(p => ({ label: p, icon: '🍺' }))}
             winningIndex={stage2Rounds[phase - 1].winningIndex}
             durationMs={4000}
             onDone={advance}

@@ -71,6 +71,15 @@ export interface KaraokeState {
   isAudioLoading: boolean;
   audioLoadingProgress: number;
   songEndedCount?: number;
+  upcomingBlanksPreview?: UpcomingBlankSongPreview[];
+}
+
+export interface UpcomingBlankSongPreview {
+  songId: string;
+  title: string;
+  artist: string;
+  blankedWords: string[];
+  isMidiPending?: boolean;
 }
 
 export interface AudioControls {
@@ -237,6 +246,8 @@ export type AdminCommandType =
   | 'TOGGLE_PLAY'
   | 'PASS_MIC'
   | 'TOGGLE_AUTO_PASS'
+  | 'TOGGLE_SPIN_BALANCE'
+  | 'SET_SPIN_WEIGHTS'
   | 'OPEN_CHALLENGE'
   | 'CLOSE_CHALLENGE'
   | 'SELECT_DARE_SCORE'
@@ -250,7 +261,36 @@ export type AdminCommandType =
   | 'RESOLVE_DARE_OUTCOME'
   | 'ADD_ACTIVE_RULE'
   | 'TRIGGER_RULE_BREAK'
-  | 'REMOVE_ACTIVE_RULE';
+  | 'REMOVE_ACTIVE_RULE'
+  | 'ADD_PLAYER'
+  | 'REMOVE_PLAYER'
+  | 'RENAME_PLAYER'
+  | 'DISCONNECT_PLAYER'
+  | 'UPDATE_HOST_SETTINGS'
+  | 'REFRESH_LYRICS'
+  | 'SHUFFLE_PLAYLIST'
+  | 'RESET_SONGS_DEFAULT'
+  | 'TOGGLE_SONG'
+  | 'TOGGLE_ALL_SONGS'
+  | 'TOGGLE_DARE'
+  | 'ADD_CUSTOM_DARE'
+  | 'REMOVE_CUSTOM_DARE'
+  | 'TOGGLE_REPEATABLE_DARE';
+
+export interface HostSettingsSnapshot {
+  mainContentMaxWidth: number;
+  mainContentMaxHeight: number;
+  inputMode: InputMode;
+  isAutoResumeEnabled: boolean;
+  isCountdownEnabled: boolean;
+  showBlankWordIndicators: boolean;
+  isBlankRangeMovable: boolean;
+  dareBlanksPerSong: number;
+  dareMinWordLength: number;
+  dareMaxWordLength: number;
+  dareBlankStartPct: number;
+  dareBlankEndPct: number;
+}
 
 export interface AdminCommandPayload {
   score?: ScoreType;
@@ -266,6 +306,15 @@ export interface AdminCommandPayload {
   grantImmunityTo?: string;
   summaryText?: string;
   recipients?: Record<string, number>;
+  spinWeights?: Record<string, number>;
+  playerName?: string;
+  newName?: string;
+  songId?: string;
+  enableAll?: boolean;
+  dareText?: string;
+  dareCategory?: DareCategoryId;
+  dareItem?: DareEntry;
+  hostSettings?: Partial<HostSettingsSnapshot & { qrQueueEnabled: boolean }>;
 }
 
 export interface AdminCommand {
@@ -360,6 +409,8 @@ export interface AppState {
   lastDare?: string;
   qrQueueEnabled?: boolean;
   isAutoPassMicEnabled?: boolean;
+  isSpinBalanceEnabled?: boolean;
+  playerSpinWeights?: Record<string, number>;
   claimedPlayers?: PlayerClaimMap;
   playerQueues?: PlayerSongQueueMap;
   playerDrinks?: Record<string, number>;

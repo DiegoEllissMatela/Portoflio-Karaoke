@@ -20,7 +20,9 @@
     "desktop:start": "npm run build && npm run desktop:bundle && electron .",
     "desktop:dist": "npm run build && npm run desktop:bundle && electron-builder --win --x64"
   },
-  "dependencies": {},
+  "dependencies": {
+    "peerjs": "^1.5.5"
+  },
   "devDependencies": {
     "@electron/asar": "^4.3.1",
     "@types/node": "^24.13.3",

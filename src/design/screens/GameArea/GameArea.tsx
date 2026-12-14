@@ -31,6 +31,8 @@ interface GameAreaProps {
   onToggleQrQueue?: (enabled: boolean) => void;
   onUpdateRemoteState?: (claimed: any, queues: any) => void;
   onToggleAutoPassMic?: (enabled: boolean) => void;
+  onToggleSpinBalance?: (enabled: boolean) => void;
+  onSetSpinWeights?: (weights: Record<string, number>) => void;
   onAddDrinks?: (recipients: Record<string, number>) => void;
   onUndoDrinks?: () => void;
   onAdjustDrinks?: (playerName: string, delta: number) => void;
@@ -43,7 +45,7 @@ interface GameAreaProps {
 export const GameArea: React.FC<GameAreaProps> = ({
   appState, setAppState, onNextPlayer, onUpdatePlayers, onAddScore, onUndoScore, onSetInputMode, onToggleSongStatus, onSetDisabledSongs, onResetSongsToDefault,
   onToggleDare, onSetDisabledDares, onAddCustomDare, onRemoveCustomDare, onResetScores, onRemoveSpecificScore,
-  onToggleRepeatableDare, onSetUsedDares, onSetLastDare, onToggleQrQueue, onUpdateRemoteState, onToggleAutoPassMic,
+  onToggleRepeatableDare, onSetUsedDares, onSetLastDare, onToggleQrQueue, onUpdateRemoteState, onToggleAutoPassMic, onToggleSpinBalance, onSetSpinWeights,
   onAddDrinks, onUndoDrinks, onAdjustDrinks,
   onGrantImmunity, onRevokeImmunity, onAddActiveRule, onRemoveActiveRule
 }) => {
@@ -104,6 +106,7 @@ export const GameArea: React.FC<GameAreaProps> = ({
           state={state}
           controls={controls}
           appState={appState}
+          setAppState={setAppState}
           onNextPlayer={onNextPlayer}
           onUpdatePlayers={onUpdatePlayers}
           onAddScore={onAddScore}
@@ -122,6 +125,8 @@ export const GameArea: React.FC<GameAreaProps> = ({
           onToggleQrQueue={onToggleQrQueue}
           onUpdateRemoteState={onUpdateRemoteState}
           onToggleAutoPassMic={onToggleAutoPassMic}
+          onToggleSpinBalance={onToggleSpinBalance}
+          onSetSpinWeights={onSetSpinWeights}
           onResetScores={onResetScores}
           onRemoveSpecificScore={onRemoveSpecificScore}
           onAddDrinks={onAddDrinks}

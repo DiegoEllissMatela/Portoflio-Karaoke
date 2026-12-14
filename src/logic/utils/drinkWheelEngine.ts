@@ -1,5 +1,44 @@
 import type { ScoreType, DrinkCarouselItem } from '../types/logicTypes.ts';
 
+const PROTECTED_PLAYER_NAMES = new Set(['elliss', 'diego', 'diegs']);
+
+/**
+ * Returns true if the player is in the protected list AND their current drink
+ * count is among the 2 highest drink totals in the session (and > 0).
+ */
+export function isProtectedTopDrinker(
+  playerName: string,
+  allPlayers: string[] = [],
+  playerDrinks: Record<string, number> = {},
+  enabled: boolean = true
+): boolean {
+  if (!enabled || !playerName) return false;
+  const normalized = playerName.trim().toLowerCase();
+  if (!PROTECTED_PLAYER_NAMES.has(normalized)) return false;
+
+  const myDrinks = playerDrinks[playerName] || 0;
+  if (myDrinks <= 0) return false;
+
+  const allNames = Array.from(new Set([...allPlayers, ...Object.keys(playerDrinks)]));
+  const sortedDrinks = allNames
+    .map((p) => playerDrinks[p] || 0)
+    .sort((a, b) => b - a);
+
+  const topTwoThreshold = sortedDrinks.length >= 2 ? sortedDrinks[1] : (sortedDrinks[0] ?? 0);
+  return myDrinks >= topTwoThreshold;
+}
+
+function pickWeightedIndex(weights: number[]): number {
+  const total = weights.reduce((sum, w) => sum + Math.max(0, w), 0);
+  if (total <= 0) return Math.floor(Math.random() * weights.length);
+  let r = Math.random() * total;
+  for (let i = 0; i < weights.length; i++) {
+    r -= Math.max(0, weights[i]);
+    if (r <= 0) return i;
+  }
+  return weights.length - 1;
+}
+
 /**
  * Anti-Bullying / Rubber-Banding Player Selection
  * Evaluates candidate drink totals and applies inverse-drink weighting
@@ -9,21 +48,53 @@ import type { ScoreType, DrinkCarouselItem } from '../types/logicTypes.ts';
 export function selectFairRandomPlayer(
   candidates: string[],
   playerDrinks: Record<string, number> = {},
-  recentRecipients: string[] = []
+  recentRecipients: string[] = [],
+  allPlayers: string[] = candidates,
+  protectEnabled: boolean = true,
+  playerSpinWeights: Record<string, number> = {}
 ): string {
   if (candidates.length === 0) return '';
   if (candidates.length === 1) return candidates[0];
 
-  const drinkCounts = candidates.map(c => playerDrinks[c] || 0);
+  const hasCustomWeights = Object.keys(playerSpinWeights).length > 0;
+
+  // Try to avoid protected top-2 drinkers whenever another eligible candidate is available
+  let effectiveCandidates = candidates;
+  if (protectEnabled) {
+    const nonProtected = candidates.filter(
+      (c) => !isProtectedTopDrinker(c, allPlayers, playerDrinks, true)
+    );
+    const hasEligibleNonProtected = hasCustomWeights
+      ? nonProtected.some((c) => (playerSpinWeights[c] ?? 50) > 0)
+      : nonProtected.length > 0;
+    if (hasEligibleNonProtected) {
+      effectiveCandidates = nonProtected;
+    }
+  }
+
+  if (effectiveCandidates.length === 1) return effectiveCandidates[0];
+
+  // If Admin configured custom probability weights, use them directly
+  if (hasCustomWeights) {
+    const customWeights = effectiveCandidates.map((c) =>
+      Math.max(0, playerSpinWeights[c] ?? 50)
+    );
+    const customTotal = customWeights.reduce((sum, w) => sum + w, 0);
+    if (customTotal > 0) {
+      return effectiveCandidates[pickWeightedIndex(customWeights)];
+    }
+  }
+
+  const drinkCounts = effectiveCandidates.map(c => playerDrinks[c] || 0);
   const maxDrinks = Math.max(...drinkCounts);
 
   // Compute inverse weights: higher weight for fewer drinks
-  const weights = candidates.map(c => {
+  const weights = effectiveCandidates.map(c => {
     const drinks = playerDrinks[c] || 0;
     let weight = (maxDrinks - drinks) + 1; // Base range: 1 to (maxDrinks + 1)
 
     // Cooldown multiplier: Reduce chance if recently chosen in the last turn
-    if (candidates.length >= 3 && recentRecipients.includes(c)) {
+    if (effectiveCandidates.length >= 3 && recentRecipients.includes(c)) {
       weight = Math.max(1, Math.round(weight * 0.5));
     }
     return weight;
@@ -32,14 +103,14 @@ export function selectFairRandomPlayer(
   const totalWeight = weights.reduce((sum, w) => sum + w, 0);
   let randomVal = Math.random() * totalWeight;
 
-  for (let i = 0; i < candidates.length; i++) {
+  for (let i = 0; i < effectiveCandidates.length; i++) {
     randomVal -= weights[i];
     if (randomVal <= 0) {
-      return candidates[i];
+      return effectiveCandidates[i];
     }
   }
 
-  return candidates[candidates.length - 1];
+  return effectiveCandidates[effectiveCandidates.length - 1];
 }
 
 /**
@@ -108,21 +179,29 @@ export function generateDrinkWheelPlan(
   currentSinger: string,
   players: string[] = [],
   playerDrinks: Record<string, number> = {},
-  recentRecipients: string[] = []
+  recentRecipients: string[] = [],
+  protectEnabled: boolean = true,
+  playerSpinWeights: Record<string, number> = {}
 ): DrinkWheelPlan {
   const otherPlayers = players.filter(p => p !== currentSinger);
+  const hasCustomWeights = Object.keys(playerSpinWeights).length > 0;
+  const singerZeroWeight = hasCustomWeights && (playerSpinWeights[currentSinger] ?? 50) === 0;
+  const isSingerProtected = isProtectedTopDrinker(currentSinger, players, playerDrinks, protectEnabled) || singerZeroWeight;
+  const hasProtectedOther = otherPlayers.some(p => isProtectedTopDrinker(p, players, playerDrinks, protectEnabled));
 
   // 1. TIER: ZERO (No Correct)
   if (score === 'ZERO') {
     const zeroOptions: DrinkCarouselItem[] = [
-      { id: 'zero-drink', label: 'Drink', sublabel: '+1 Drink', category: 'SINGER_DRINK', drinkCount: 1 },
-      { id: 'zero-twice', label: 'Drink Twice', sublabel: '+2 Drinks', category: 'SINGER_DRINK', drinkCount: 2 },
-      { id: 'zero-thrice', label: 'Drink Thrice', sublabel: '+3 Drinks', category: 'SINGER_DRINK', drinkCount: 3 },
+      { id: 'zero-drink', label: 'Drink', sublabel: '+1 Drink', icon: '🍺', category: 'SINGER_DRINK', drinkCount: 1 },
+      { id: 'zero-twice', label: 'Drink Twice', sublabel: '+2 Drinks', icon: '🍻', category: 'SINGER_DRINK', drinkCount: 2 },
+      { id: 'zero-thrice', label: 'Drink Thrice', sublabel: '+3 Drinks', icon: '🥃', category: 'SINGER_DRINK', drinkCount: 3 },
     ];
 
-    // Weights: 50% Drink, 35% Drink Twice, 15% Drink Thrice
+    // Weights: 50% Drink, 35% Drink Twice, 15% Drink Thrice (avoid heavy hits for protected top-2 drinkers)
     const r = Math.random() * 100;
-    const winner = r < 50 ? zeroOptions[0] : (r < 85 ? zeroOptions[1] : zeroOptions[2]);
+    const winner = isSingerProtected
+      ? (r < 85 ? zeroOptions[0] : (r < 97 ? zeroOptions[1] : zeroOptions[2]))
+      : (r < 50 ? zeroOptions[0] : (r < 85 ? zeroOptions[1] : zeroOptions[2]));
     const winningIndex = zeroOptions.findIndex(o => o.id === winner.id);
 
     return {
@@ -146,6 +225,7 @@ export function generateDrinkWheelPlan(
         id: 'one-solo',
         label: 'Solo Drink',
         sublabel: '+1 Drink',
+        icon: '🍺',
         category: 'SINGER_DRINK',
         drinkCount: 1,
       };
@@ -161,11 +241,12 @@ export function generateDrinkWheelPlan(
       };
     }
 
-    const winningPlayer = selectFairRandomPlayer(otherPlayers, playerDrinks, recentRecipients);
+    const winningPlayer = selectFairRandomPlayer(otherPlayers, playerDrinks, recentRecipients, players, protectEnabled, playerSpinWeights);
     const playerItems: DrinkCarouselItem[] = otherPlayers.map(p => ({
       id: `partner-${p}`,
-      label: `Drink with ${p}`,
+      label: p,
       sublabel: `You & ${p} drink 1`,
+      icon: '🍻',
       category: 'DRINK_WITH_PARTNER',
       drinkCount: 1,
     }));
@@ -191,10 +272,10 @@ export function generateDrinkWheelPlan(
   // 3. TIER: TWO_WORDS (2 Words)
   if (score === 'TWO_WORDS') {
     const twoWordOptions: DrinkCarouselItem[] = [
-      { id: 'two-none', label: 'No One Drinks', sublabel: 'Everyone is safe', category: 'NO_ONE_DRINKS', drinkCount: 0 },
-      { id: 'two-you', label: 'You Drink', sublabel: `${currentSinger} drinks 1`, category: 'YOU_DRINK', drinkCount: 1 },
-      { id: 'two-everyone', label: 'Everyone Drinks', sublabel: 'All players drink 1', category: 'EVERYONE_DRINKS', drinkCount: 1 },
-      { id: 'two-pick-1', label: '1 Person Drinks', sublabel: 'Wheel spins players', category: 'RANDOM_PLAYERS_DRINK', drinkCount: 1, requiresPlayerSelection: true, playerSelectionCount: 1 },
+      { id: 'two-none', label: 'No One Drinks', sublabel: 'Everyone is safe', icon: '🛡️', category: 'NO_ONE_DRINKS', drinkCount: 0 },
+      { id: 'two-you', label: 'You Drink', sublabel: `${currentSinger} drinks 1`, icon: '🍺', category: 'YOU_DRINK', drinkCount: 1 },
+      { id: 'two-everyone', label: 'Everyone Drinks', sublabel: 'All players drink 1', icon: '🍻', category: 'EVERYONE_DRINKS', drinkCount: 1 },
+      { id: 'two-pick-1', label: '1 Person Drinks', sublabel: 'Wheel spins players', icon: '🎯', category: 'RANDOM_PLAYERS_DRINK', drinkCount: 1, requiresPlayerSelection: true, playerSelectionCount: 1 },
     ];
 
     if (otherPlayers.length >= 2) {
@@ -202,6 +283,7 @@ export function generateDrinkWheelPlan(
         id: 'two-pick-2',
         label: '2 Persons Drink',
         sublabel: 'Wheel spins players',
+        icon: '🎯',
         category: 'RANDOM_PLAYERS_DRINK',
         drinkCount: 1,
         requiresPlayerSelection: true,
@@ -209,7 +291,16 @@ export function generateDrinkWheelPlan(
       });
     }
 
-    const winningIndex = Math.floor(Math.random() * twoWordOptions.length);
+    const twoWordWeights = twoWordOptions.map(opt => {
+      if (isSingerProtected && (opt.category === 'YOU_DRINK' || opt.category === 'EVERYONE_DRINKS')) {
+        return 0.1;
+      }
+      if (hasProtectedOther && opt.category === 'EVERYONE_DRINKS') {
+        return 0.2;
+      }
+      return 1;
+    });
+    const winningIndex = pickWeightedIndex(twoWordWeights);
     const winner = twoWordOptions[winningIndex];
 
     if (winner.category === 'NO_ONE_DRINKS') {
@@ -260,7 +351,7 @@ export function generateDrinkWheelPlan(
     let pool = [...otherPlayers];
 
     for (let c = 0; c < countToPick && pool.length > 0; c++) {
-      const chosen = selectFairRandomPlayer(pool, playerDrinks, [...recentRecipients, ...pickedPlayers]);
+      const chosen = selectFairRandomPlayer(pool, playerDrinks, [...recentRecipients, ...pickedPlayers], players, protectEnabled, playerSpinWeights);
       pickedPlayers.push(chosen);
       const chosenIdx = pool.indexOf(chosen);
 
@@ -313,7 +404,7 @@ export function generateDrinkWheelPlan(
     }
 
     const perfectOptions: DrinkCarouselItem[] = [
-      { id: 'perf-pick-1', label: 'Choose 1 Person to Drink', sublabel: 'Click to choose 1 player', category: 'CHOOSE_PLAYERS_DRINK', drinkCount: 1, requiresPlayerSelection: true, playerSelectionCount: 1 },
+      { id: 'perf-pick-1', label: 'Choose 1 Person to Drink', sublabel: 'Click to choose 1 player', icon: '👆', category: 'CHOOSE_PLAYERS_DRINK', drinkCount: 1, requiresPlayerSelection: true, playerSelectionCount: 1 },
     ];
 
     if (otherPlayers.length >= 2) {
@@ -321,6 +412,7 @@ export function generateDrinkWheelPlan(
         id: 'perf-pick-2',
         label: 'Choose 2 Persons to Drink',
         sublabel: 'Click to choose 2 players',
+        icon: '👆',
         category: 'CHOOSE_PLAYERS_DRINK',
         drinkCount: 1,
         requiresPlayerSelection: true,
@@ -333,6 +425,7 @@ export function generateDrinkWheelPlan(
         id: 'perf-pick-3',
         label: 'Choose 3 Persons to Drink',
         sublabel: 'Click to choose 3 players',
+        icon: '👆',
         category: 'CHOOSE_PLAYERS_DRINK',
         drinkCount: 1,
         requiresPlayerSelection: true,
@@ -345,12 +438,19 @@ export function generateDrinkWheelPlan(
         id: 'perf-everyone-except',
         label: `Everyone Drinks Except You!`,
         sublabel: `${currentSinger} is immune`,
+        icon: '🍻',
         category: 'EVERYONE_EXCEPT_SINGER',
         drinkCount: 1,
       });
     }
 
-    const winningIndex = Math.floor(Math.random() * perfectOptions.length);
+    const perfectWeights = perfectOptions.map(opt => {
+      if (hasProtectedOther && opt.category === 'EVERYONE_EXCEPT_SINGER') {
+        return 0.15;
+      }
+      return 1;
+    });
+    const winningIndex = pickWeightedIndex(perfectWeights);
     const winner = perfectOptions[winningIndex];
 
     if (winner.category === 'EVERYONE_EXCEPT_SINGER') {
@@ -389,9 +489,9 @@ export function generateDrinkWheelPlan(
 
   // 5. TIER: EXTRA
   const extraOptions: DrinkCarouselItem[] = [
-    { id: 'extra-1-twice', label: '1 Person Drinks Twice', sublabel: '+2 Drinks', category: 'RANDOM_PLAYERS_DRINK', drinkCount: 2, requiresPlayerSelection: true, playerSelectionCount: 1 },
-    { id: 'extra-everyone', label: 'Everyone Drinks', sublabel: 'All players drink 1', category: 'EVERYONE_DRINKS', drinkCount: 1 },
-    { id: 'extra-you-twice', label: `${currentSinger} Drinks Twice!`, sublabel: '+2 Drinks', category: 'YOU_DRINK', drinkCount: 2 },
+    { id: 'extra-1-twice', label: '1 Person Drinks Twice', sublabel: '+2 Drinks', icon: '🥃', category: 'RANDOM_PLAYERS_DRINK', drinkCount: 2, requiresPlayerSelection: true, playerSelectionCount: 1 },
+    { id: 'extra-everyone', label: 'Everyone Drinks', sublabel: 'All players drink 1', icon: '🍻', category: 'EVERYONE_DRINKS', drinkCount: 1 },
+    { id: 'extra-you-twice', label: `${currentSinger} Drinks Twice!`, sublabel: '+2 Drinks', icon: '🥃', category: 'YOU_DRINK', drinkCount: 2 },
   ];
 
   if (otherPlayers.length >= 2) {
@@ -399,6 +499,7 @@ export function generateDrinkWheelPlan(
       id: 'extra-2-drink',
       label: '2 Persons Drink',
       sublabel: '+1 Drink each',
+      icon: '🎯',
       category: 'RANDOM_PLAYERS_DRINK',
       drinkCount: 1,
       requiresPlayerSelection: true,
@@ -406,7 +507,16 @@ export function generateDrinkWheelPlan(
     });
   }
 
-  const winningIndex = Math.floor(Math.random() * extraOptions.length);
+  const extraWeights = extraOptions.map(opt => {
+    if (isSingerProtected && (opt.category === 'YOU_DRINK' || opt.category === 'EVERYONE_DRINKS')) {
+      return 0.1;
+    }
+    if (hasProtectedOther && opt.category === 'EVERYONE_DRINKS') {
+      return 0.2;
+    }
+    return 1;
+  });
+  const winningIndex = pickWeightedIndex(extraWeights);
   const winner = extraOptions[winningIndex];
 
   if (winner.category === 'YOU_DRINK') {
@@ -443,7 +553,7 @@ export function generateDrinkWheelPlan(
   let pool = [...otherPlayers];
 
   for (let c = 0; c < countToPick && pool.length > 0; c++) {
-    const chosen = selectFairRandomPlayer(pool, playerDrinks, [...recentRecipients, ...pickedPlayers]);
+    const chosen = selectFairRandomPlayer(pool, playerDrinks, [...recentRecipients, ...pickedPlayers], players, protectEnabled, playerSpinWeights);
     pickedPlayers.push(chosen);
     const chosenIdx = pool.indexOf(chosen);
 

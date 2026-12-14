@@ -600,7 +600,9 @@ export function buildDareWheelPlan(
   currentSinger: string,
   players: string[] = [],
   playerDrinks: Record<string, number> = {},
-  recentRecipients: string[] = []
+  recentRecipients: string[] = [],
+  protectEnabled: boolean = true,
+  playerSpinWeights: Record<string, number> = {}
 ): DrinkWheelPlan {
   const otherPlayers = players.filter((p) => p !== currentSinger);
   const candidatePool =
@@ -632,7 +634,7 @@ export function buildDareWheelPlan(
   let pool = [...candidatePool];
 
   for (let c = 0; c < selectCount && pool.length > 0; c++) {
-    const chosen = selectFairRandomPlayer(pool, playerDrinks, [...recentRecipients, ...pickedPlayers]);
+    const chosen = selectFairRandomPlayer(pool, playerDrinks, [...recentRecipients, ...pickedPlayers], players, protectEnabled, playerSpinWeights);
     pickedPlayers.push(chosen);
     const chosenIdx = pool.indexOf(chosen);
     stage2Rounds.push({

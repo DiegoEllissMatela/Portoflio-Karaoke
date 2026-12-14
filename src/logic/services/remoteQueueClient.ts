@@ -6,8 +6,18 @@ import type {
   AdminCommandPayload,
   RemoteDareModalState,
   ActiveRule,
+  UpcomingBlankSongPreview,
+  HostSettingsSnapshot,
+  DareCategoryId,
+  DareEntry,
 } from '../types/logicTypes';
 import type { RemoteSessionState } from './remoteQueueServer';
+import {
+  getUrlRoomCode,
+  onlineHostBridge,
+  onlineClientBridge,
+  searchLocalSongCatalog,
+} from './onlinePeerRemoteBridge';
 
 export interface RemoteInfoResponse {
   ip: string;
@@ -36,14 +46,36 @@ let isRemoteBackendAvailable: boolean | null = null;
 let lastCheckTime = 0;
 
 export function isRemoteServerAvailable(): boolean {
-  if (!isLocalEnvironment()) return false;
+  if (!isLocalEnvironment()) return true; // Online WebRTC is always active
   return isRemoteBackendAvailable ?? false;
 }
 
+function shouldUseOnlineBridge(): boolean {
+  return !isLocalEnvironment() || Boolean(getUrlRoomCode());
+}
+
 export async function fetchRemoteInfo(): Promise<RemoteInfoResponse> {
-  if (!isLocalEnvironment()) {
-    throw new Error('Remote QR queue is only available when running on a local network host.');
+  const roomCode = getUrlRoomCode();
+
+  // If mobile client in online room mode
+  if (roomCode) {
+    await onlineClientBridge.init(roomCode);
+    const clientState = onlineClientBridge.getState();
+    return {
+      ip: 'online',
+      port: 443,
+      url: window.location.href,
+      state: clientState || (onlineHostBridge.state as RemoteSessionState),
+    };
   }
+
+  // If host in online mode
+  if (!isLocalEnvironment()) {
+    await onlineHostBridge.init();
+    return onlineHostBridge.getInfo();
+  }
+
+  // Local environment: query local Vite/Node server
   const res = await fetch('/api/remote/info', {
     headers: { 'Cache-Control': 'no-cache' },
   });
@@ -66,6 +98,16 @@ export async function syncHostToRemote(data: {
   isPlaying?: boolean;
   currentSongTitle?: string;
   isAutoPassMicEnabled?: boolean;
+  isSpinBalanceEnabled?: boolean;
+  playerSpinWeights?: Record<string, number>;
+  upcomingBlanksPreview?: UpcomingBlankSongPreview[];
+  hostSettings?: HostSettingsSnapshot;
+  disabledSongs?: string[];
+  enabledSongs?: string[];
+  allSongsDisabled?: boolean;
+  disabledDares?: string[];
+  repeatableDares?: string[];
+  customDares?: Partial<Record<DareCategoryId, DareEntry[]>>;
   playerScores?: Record<string, ScoreType[]>;
   playerDrinks?: Record<string, number>;
   immunePlayers?: string[];
@@ -73,9 +115,12 @@ export async function syncHostToRemote(data: {
   dareModalState?: RemoteDareModalState;
   lastProcessedCommandId?: number;
 }): Promise<{ success: boolean; state: RemoteSessionState }> {
+  // If running online (e.g. Vercel), route directly through WebRTC Online Host Bridge
   if (!isLocalEnvironment()) {
-    return { success: false, state: {} as RemoteSessionState };
+    await onlineHostBridge.init();
+    return onlineHostBridge.syncHost(data);
   }
+
   const now = Date.now();
   if (isRemoteBackendAvailable === false && now - lastCheckTime < 10000) {
     return { success: false, state: {} as RemoteSessionState };
@@ -111,6 +156,14 @@ export async function claimPlayerName(
   playerName: string,
   deviceId: string
 ): Promise<{ success: boolean; state: RemoteSessionState }> {
+  if (shouldUseOnlineBridge()) {
+    const room = getUrlRoomCode();
+    if (room) {
+      return onlineClientBridge.claimPlayer(playerName, deviceId);
+    }
+    return { success: true, state: onlineHostBridge.state };
+  }
+
   const res = await fetch('/api/remote/claim', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -128,6 +181,16 @@ export async function releasePlayerName(
   deviceId?: string,
   forceByHost?: boolean
 ): Promise<{ success: boolean; state: RemoteSessionState }> {
+  if (shouldUseOnlineBridge()) {
+    const room = getUrlRoomCode();
+    if (room) {
+      onlineClientBridge.releasePlayer(playerName, deviceId, forceByHost);
+    } else {
+      onlineHostBridge.releasePlayerByHost(playerName);
+    }
+    return { success: true, state: onlineClientBridge.getState() || onlineHostBridge.state };
+  }
+
   const res = await fetch('/api/remote/release', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -141,6 +204,10 @@ export async function releasePlayerName(
 }
 
 export async function searchRemoteSongs(query: string, limit: number = 50): Promise<Song[]> {
+  if (shouldUseOnlineBridge()) {
+    return searchLocalSongCatalog(query, limit);
+  }
+
   const url = `/api/remote/songs?q=${encodeURIComponent(query)}&limit=${limit}`;
   const res = await fetch(url, {
     headers: { 'Cache-Control': 'no-cache' },
@@ -161,6 +228,14 @@ export async function mutatePlayerQueue(params: {
   toIndex?: number;
   forceByHost?: boolean;
 }): Promise<{ success: boolean; popped?: Song | null; state: RemoteSessionState }> {
+  if (shouldUseOnlineBridge()) {
+    const room = getUrlRoomCode();
+    if (room) {
+      onlineClientBridge.mutateQueue(params);
+    }
+    return { success: true, state: onlineClientBridge.getState() || onlineHostBridge.state };
+  }
+
   const res = await fetch('/api/remote/queue', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -177,6 +252,14 @@ export async function requestSkipTurn(
   playerName: string,
   deviceId: string
 ): Promise<{ success: boolean; state?: RemoteSessionState }> {
+  if (shouldUseOnlineBridge()) {
+    const room = getUrlRoomCode();
+    if (room) {
+      onlineClientBridge.skipTurn(playerName, deviceId);
+    }
+    return { success: true, state: onlineClientBridge.getState() || onlineHostBridge.state };
+  }
+
   const res = await fetch('/api/remote/skip', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -195,6 +278,14 @@ export async function sendAdminCommand(params: {
   type: AdminCommandType;
   payload?: AdminCommandPayload;
 }): Promise<{ success: boolean; state: RemoteSessionState }> {
+  if (shouldUseOnlineBridge()) {
+    const room = getUrlRoomCode();
+    if (room) {
+      onlineClientBridge.sendAdminCommand(params);
+    }
+    return { success: true, state: onlineClientBridge.getState() || onlineHostBridge.state };
+  }
+
   const res = await fetch('/api/remote/admin-command', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
