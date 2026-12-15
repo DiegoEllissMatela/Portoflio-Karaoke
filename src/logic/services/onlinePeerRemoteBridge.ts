@@ -79,6 +79,7 @@ class OnlineHostBridge {
     activeRules: [],
     dareModalState: {
       isOpen: false,
+      currentDare: null,
       isSpinning: false,
       isSelectingPlayers: false,
       manualSelectionCount: 1,

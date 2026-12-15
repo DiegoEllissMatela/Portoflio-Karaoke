@@ -321,6 +321,7 @@ export interface AdminCommand {
   id: number;
   type: AdminCommandType;
   payload?: AdminCommandPayload;
+  playerName?: string;
   createdAt: number;
 }
 

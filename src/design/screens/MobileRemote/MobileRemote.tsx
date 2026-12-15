@@ -2227,7 +2227,10 @@ export const MobileRemote: React.FC = () => {
                 { id: 'zeroWords', label: '0 Words' },
               ];
 
-              const defaultCatDares = defaultDaresCatalog[selectedDareCategory] || [];
+              const defaultCatDares: DareEntry[] =
+                selectedDareCategory in defaultDaresCatalog
+                  ? defaultDaresCatalog[selectedDareCategory as keyof typeof defaultDaresCatalog]
+                  : [];
               const customCatDares = remoteState.customDares?.[selectedDareCategory] || [];
               const getDareText = (d: DareEntry) => (typeof d === 'string' ? d : d.text);
 

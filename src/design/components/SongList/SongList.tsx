@@ -327,7 +327,7 @@ export const SongList: React.FC<SongListProps> = ({
       if (isProtectedTopDrinker(currentSinger, players, appState?.playerDrinks || {}, spinBalanceEnabled)) {
         const dareWeights = pool.map(d => {
           const autoTarget = d.config?.autoTarget;
-          if (d.interactiveType === 'AUTO_DRINK' && (!autoTarget || autoTarget === 'SINGER' || autoTarget === 'EVERYONE')) {
+          if (d.interactiveType === 'AUTO_DRINK' && (!autoTarget || autoTarget === 'SINGER' || autoTarget === 'EVERYONE_INCLUDING_SINGER')) {
             return 0.15;
           }
           return 1;
@@ -632,7 +632,7 @@ export const SongList: React.FC<SongListProps> = ({
     removePlayer: (targetPlayer?: string) => {
       if (!targetPlayer || !appState || !onUpdatePlayers || appState.players.length <= 1) return;
       onUpdatePlayers(appState.players.filter((p) => p !== targetPlayer));
-      releasePlayerName(targetPlayer, true).catch(() => {});
+      releasePlayerName(targetPlayer, '', true).catch(() => {});
     },
     renamePlayer: (oldName?: string, newName?: string) => {
       const trimmedNew = (newName || '').trim();
@@ -668,7 +668,7 @@ export const SongList: React.FC<SongListProps> = ({
     },
     disconnectPlayer: (targetPlayer?: string) => {
       if (!targetPlayer) return;
-      releasePlayerName(targetPlayer, true).catch(() => {});
+      releasePlayerName(targetPlayer, '', true).catch(() => {});
     },
     updateHostSettings: (patch?: AdminCommandPayload['hostSettings']) => {
       if (!patch || !setAppState) return;
